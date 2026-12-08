@@ -1,0 +1,6 @@
+# Copy this file to .dev.vars for local development (.dev.vars is git-ignored).
+# Any long random string works locally. Generate one with:  openssl rand -base64 48
+JWT_SECRET=change-me-to-a-long-random-string
+
+# Proves a payment webhook is genuine. Any long random string locally.
+PAYMENT_WEBHOOK_SECRET=change-me-too
