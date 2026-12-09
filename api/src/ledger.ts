@@ -28,7 +28,9 @@
  *   POST /api/wallet/fund                      start a top-up
  *   GET  /api/payments, /api/payments/:id      my top-ups
  *   POST /api/payments/:id/mock-complete       (mock provider only) pretend the customer paid or failed
- *   POST /api/webhooks/payments                the provider tells us a payment settled (signed)
+ *   POST /api/webhooks/payments                the mock provider tells us a payment settled (shared-secret signed)
+ *   POST /api/webhooks/paystack                Paystack tells us a charge succeeded (HMAC-SHA512 signed, then verified with Paystack)
+ *   POST /api/payments/:id/verify              the customer is back from checkout: confirm with the provider now
  *   POST /api/wallet/withdraw                  request a payout to a bank account
  *   GET  /api/payouts                          my payouts
  *   POST /api/payouts/:id/mock-complete        (admin, mock) mark a payout paid or failed
@@ -44,6 +46,7 @@ import { z } from 'zod'
 
 import { access, need, type MilestoneRow, type ProjectRow } from './access'
 import { requireAuth, requireRole } from './auth'
+import { createPaystackProvider, verifyPaystackSignature, type PaystackVerification } from './paystack'
 import {
   ApiError,
   all,
@@ -161,6 +164,8 @@ export interface PaymentProvider {
   name: string
   /** Starts a charge with the provider and says where the customer should pay. */
   createCharge(input: { paymentId: string; amountKobo: number; email: string }): Promise<{ reference: string; checkoutUrl: string }>
+  /** Asks the provider what really happened to a payment. Providers with no such call (mock) leave it out. */
+  verify?(reference: string): Promise<PaystackVerification>
 }
 
 /** Pretends to be a provider so everything can be built and tested without real money. */
@@ -173,8 +178,14 @@ const mockProvider: PaymentProvider = {
 }
 
 function providerFor(env: Env): PaymentProvider {
+  if (env.PAYMENT_PROVIDER === 'paystack') return paystackFor(env)
   if (mockPaymentsAllowed(env)) return mockProvider
   throw new ApiError(501, 'provider_not_configured', 'Online payments are not set up yet.')
+}
+
+function paystackFor(env: Env): PaymentProvider {
+  if (!env.PAYSTACK_SECRET_KEY) throw new ApiError(501, 'provider_not_configured', 'Online payments are not set up yet.')
+  return createPaystackProvider(env.PAYSTACK_SECRET_KEY, env.PAYSTACK_CALLBACK_URL || undefined)
 }
 
 /* -------------------------------------------------------------- settling */
@@ -314,6 +325,31 @@ async function ownPayment(c: Ctx, id: string) {
 
 ledger.get('/payments/:id', requireAuth, async (c) => c.json({ payment: paymentPayload(await ownPayment(c, c.req.param('id'))) }))
 
+/**
+ * Asks the provider what really happened and settles the payment to match. This is the ONLY way a real
+ * provider's payment is credited: the amount Paystack reports must equal the amount we asked to charge.
+ * Safe to call any number of times (settling is idempotent).
+ */
+async function settleFromProvider(c: Ctx, payment: PaymentRow): Promise<PaymentRow> {
+  if (payment.status !== 'pending' || payment.provider !== 'paystack') return payment
+  const result = await paystackFor(c.env).verify!(payment.reference)
+  if (result.status === 'success') {
+    if (result.amountKobo !== payment.amount_kobo || result.currency !== 'NGN') {
+      console.error('Provider amount mismatch', { paymentId: payment.id, expected: payment.amount_kobo, got: result.amountKobo, currency: result.currency })
+      throw new ApiError(422, 'amount_mismatch', 'The amount does not match this payment.')
+    }
+    return settlePayment(c, payment.id, 'success')
+  }
+  if (result.status === 'failed') return settlePayment(c, payment.id, 'failed')
+  return payment // still waiting, or abandoned: leave it pending
+}
+
+/** The customer is back from the checkout page: confirm with the provider so their wallet updates straight away. */
+ledger.post('/payments/:id/verify', requireAuth, async (c) => {
+  const payment = await ownPayment(c, c.req.param('id'))
+  return c.json({ payment: paymentPayload(await settleFromProvider(c, payment)) })
+})
+
 /** Stands in for the customer finishing (or abandoning) payment on the provider's page. Mock provider only. */
 ledger.post('/payments/:id/mock-complete', requireAuth, async (c) => {
   if (!mockPaymentsAllowed(c.env)) throw notFound('That endpoint')
@@ -344,8 +380,10 @@ ledger.post('/webhooks/payments', async (c) => {
   if (!outcome) return c.json({ ok: true, ignored: true })
 
   const payment = await first<PaymentRow>(c.env.DB.prepare('SELECT * FROM payments WHERE reference = ?').bind(String(body.reference ?? '')))
+  // This shared-secret route is for the mock provider only. A real provider's payments are settled by its own
+  // signed webhook and a direct verify call, so a leaked shared secret can never credit them.
   // Unknown references are acknowledged, not errors, so the provider does not keep retrying them.
-  if (payment) {
+  if (payment && payment.provider === 'mock') {
     // If the provider reports an amount, it must match what we asked to charge before we credit anything.
     if (outcome === 'success' && body.amountKobo !== undefined && body.amountKobo !== payment.amount_kobo) {
       console.error('Webhook amount mismatch', { paymentId: payment.id, expected: payment.amount_kobo, got: body.amountKobo })
@@ -353,6 +391,32 @@ ledger.post('/webhooks/payments', async (c) => {
     }
     await settlePayment(c, payment.id, outcome)
   }
+  return c.json({ ok: true })
+})
+
+/**
+ * Paystack's webhook. The signature (HMAC-SHA512 of the raw body, keyed with the secret key) proves the call
+ * is from Paystack; the settle step then asks Paystack directly before crediting anything.
+ * A 5xx answer makes Paystack retry later, which is what we want if Paystack could not be reached.
+ */
+ledger.post('/webhooks/paystack', async (c) => {
+  const raw = await c.req.text()
+  if (!(await verifyPaystackSignature(c.env.PAYSTACK_SECRET_KEY, raw, c.req.header('x-paystack-signature')))) {
+    throw new ApiError(401, 'bad_signature', 'Signature check failed.')
+  }
+  let event: { event?: string; data?: { reference?: string } }
+  try {
+    event = JSON.parse(raw)
+  } catch {
+    throw badRequest('Send a JSON body.')
+  }
+  // Only a successful charge matters. Everything else (transfers, refunds, ...) is acknowledged and ignored.
+  if (event.event !== 'charge.success') return c.json({ ok: true, ignored: true })
+
+  const payment = await first<PaymentRow>(
+    c.env.DB.prepare("SELECT * FROM payments WHERE reference = ? AND provider = 'paystack'").bind(String(event.data?.reference ?? '')),
+  )
+  if (payment) await settleFromProvider(c, payment)
   return c.json({ ok: true })
 })
 

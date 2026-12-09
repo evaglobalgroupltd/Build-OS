@@ -47,6 +47,10 @@ export interface Env {
   PAYMENT_PROVIDER: string
   /** Shared secret that proves a payment webhook really came from the provider. wrangler secret put PAYMENT_WEBHOOK_SECRET */
   PAYMENT_WEBHOOK_SECRET: string
+  /** Paystack secret key (sk_live_... / sk_test_...). wrangler secret put PAYSTACK_SECRET_KEY */
+  PAYSTACK_SECRET_KEY?: string
+  /** Where Paystack sends the customer after paying, for example https://your-site/wallet. Optional. */
+  PAYSTACK_CALLBACK_URL?: string
   /** "true" means only accounts with verification_status = 'verified' can withdraw. Recommended in production. */
   WITHDRAW_REQUIRE_VERIFIED?: string
   /** Most a person can withdraw in any rolling 24 hours, in kobo. Empty or "0" means no limit. */

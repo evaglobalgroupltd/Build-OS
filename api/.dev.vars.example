@@ -4,3 +4,6 @@ JWT_SECRET=change-me-to-a-long-random-string
 
 # Proves a payment webhook is genuine. Any long random string locally.
 PAYMENT_WEBHOOK_SECRET=change-me-too
+
+# Only needed when PAYMENT_PROVIDER=paystack. Use your TEST key (sk_test_...) locally.
+# PAYSTACK_SECRET_KEY=sk_test_xxxxxxxxxxxxxxxx
