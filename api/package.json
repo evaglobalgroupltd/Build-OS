@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply build-os --local",
     "db:migrate:remote": "wrangler d1 migrations apply build-os --remote",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "deploy:prod": "wrangler deploy --var ENVIRONMENT:production --var PAYMENT_PROVIDER:paystack --var WITHDRAW_REQUIRE_VERIFIED:true --var ALLOWED_ORIGINS:https://build-os.evaglobalgroupltd.workers.dev --var PAYSTACK_CALLBACK_URL:https://build-os.evaglobalgroupltd.workers.dev/wallet"
   },
   "dependencies": {
     "hono": "^4",
