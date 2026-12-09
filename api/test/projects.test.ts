@@ -31,8 +31,10 @@ async function setup(options: { budgetKobo?: number; amountKobo?: number } = {})
 }
 
 const post = (path: string, token: string, body?: unknown) => call(path, { method: 'POST', token, body })
+// Real files start with a recognisable signature; the API checks it. These are tiny stand-ins.
+const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01])
 const uploadFile = (evidenceId: string, token: string) =>
-  call(`/api/evidence/${evidenceId}/file`, { method: 'PUT', token, rawBody: 'FAKE-JPEG-BYTES', headers: { 'Content-Type': 'image/jpeg' } })
+  call(`/api/evidence/${evidenceId}/file`, { method: 'PUT', token, rawBody: JPEG_BYTES as unknown as string, headers: { 'Content-Type': 'image/jpeg' } })
 
 describe('creating and viewing projects', () => {
   it('lets a client create a project they own, and shows it only to people involved', async () => {
@@ -302,22 +304,22 @@ describe('evidence files', () => {
     const ev = await post(`/api/milestones/${milestoneId}/evidence`, contractor.accessToken, { kind: 'photo', title: 'Slab', fileName: 'slab.jpg' })
     const id = ev.body.evidence.id as string
 
-    const up = await upload(id, contractor.accessToken, 'FAKE-JPEG-BYTES', 'image/jpeg')
+    const up = await upload(id, contractor.accessToken, JPEG_BYTES, 'image/jpeg')
     expect(up.status).toBe(200)
-    expect(up.body.evidence.fileSize).toBe(15)
+    expect(up.body.evidence.fileSize).toBe(JPEG_BYTES.length)
     expect(up.body.evidence.fileUrl).toBe(`/api/evidence/${id}/file`)
 
     const res = await exportsFetch(`/api/evidence/${id}/file`, client.accessToken)
     expect(res.status).toBe(200)
     expect(res.headers.get('Content-Type')).toBe('image/jpeg')
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff')
-    expect(await res.text()).toBe('FAKE-JPEG-BYTES')
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(JPEG_BYTES)
 
     // A stranger cannot download it.
     const stranger = await signUp({ role: 'client' })
     expect((await exportsFetch(`/api/evidence/${id}/file`, stranger.accessToken)).status).toBe(404)
     // And a file cannot be replaced once uploaded.
-    expect((await upload(id, contractor.accessToken, 'OTHER', 'image/jpeg')).status).toBe(409)
+    expect((await upload(id, contractor.accessToken, JPEG_BYTES, 'image/jpeg')).status).toBe(409)
   })
 
   it('rejects wrong file types, empty files, notes with files, and other people uploading', async () => {
@@ -332,6 +334,15 @@ describe('evidence files', () => {
     const note = await post(`/api/milestones/${milestoneId}/evidence`, contractor.accessToken, { kind: 'note', title: 'Just a note' })
     expect(note.body.uploadUrl).toBeNull()
     expect((await upload(note.body.evidence.id, contractor.accessToken, 'x', 'image/png')).status).toBe(400)
+  })
+
+  it('rejects a file whose contents do not match its declared type', async () => {
+    const { contractor, milestoneId } = await startedMilestone()
+    const photo = await post(`/api/milestones/${milestoneId}/evidence`, contractor.accessToken, { kind: 'photo', title: 'Disguised' })
+    const id = photo.body.evidence.id as string
+    expect((await upload(id, contractor.accessToken, '<html><script>alert(1)</script></html>', 'image/jpeg')).status).toBe(400)
+    expect((await upload(id, contractor.accessToken, JPEG_BYTES, 'image/png')).status).toBe(400)
+    expect((await upload(id, contractor.accessToken, JPEG_BYTES, 'image/jpeg')).status).toBe(200)
   })
 
   it('rejects files over 15 MB before reading them', async () => {
@@ -398,5 +409,24 @@ describe('the directory', () => {
     expect((await call('/api/directory?role=admin', { token: viewer.accessToken })).status).toBe(400)
     expect((await call('/api/directory?role=client', { token: viewer.accessToken })).status).toBe(400)
     expect((await call('/api/directory?limit=1000', { token: viewer.accessToken })).status).toBe(400)
+  })
+})
+
+describe('changing the contractor once work has started', () => {
+  it('is allowed before work starts, refused after, and still possible for an admin', async () => {
+    const { admin, client, contractor, projectId, milestoneId } = await setup()
+    const other = await signUp({ role: 'contractor' })
+    const assign = (token: string, contractorId: string | null) =>
+      call(`/api/projects/${projectId}/contractor`, { method: 'PUT', token, body: { contractorId } })
+
+    expect((await assign(client.accessToken, other.user.id)).status).toBe(200) // nothing started yet
+    expect((await assign(client.accessToken, contractor.user.id)).status).toBe(200)
+
+    await post(`/api/milestones/${milestoneId}/start`, contractor.accessToken)
+    const blocked = await assign(client.accessToken, other.user.id)
+    expect(blocked.status).toBe(409)
+    expect(blocked.body.error.code).toBe('work_started')
+
+    expect((await assign(admin.accessToken, other.user.id)).status).toBe(200)
   })
 })

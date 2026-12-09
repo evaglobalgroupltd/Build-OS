@@ -368,6 +368,16 @@ projects.patch('/projects/:id', async (c) => {
   need(relations, 'owner', 'admin')
   const changes = parse(updateProjectSchema, await jsonBody(c))
 
+  // Cancelling while escrow still holds money would strand it. The money must be refunded first (an admin can do both).
+  if (changes.status === 'cancelled' && project.status !== 'cancelled' && !has(relations, 'admin')) {
+    const held = await first<{ balance_kobo: number }>(
+      c.env.DB.prepare("SELECT balance_kobo FROM ledger_accounts WHERE kind = 'project_escrow' AND project_id = ?").bind(project.id),
+    )
+    if ((held?.balance_kobo ?? 0) > 0) {
+      throw conflict('escrow_not_empty', 'This project still has money in escrow. Ask support to refund it before cancelling.')
+    }
+  }
+
   if (changes.budgetKobo !== undefined && changes.budgetKobo !== null) {
     const committed = await first<{ s: number }>(
       c.env.DB.prepare('SELECT COALESCE(SUM(amount_kobo), 0) AS s FROM milestones WHERE project_id = ?').bind(project.id),
@@ -411,6 +421,15 @@ projects.put('/projects/:id/contractor', async (c) => {
   need(relations, 'owner', 'admin')
   const { contractorId } = parse(z.object({ contractorId: fields.id.nullable() }), await jsonBody(c))
   if (contractorId) await assignable(c, contractorId, 'contractor')
+
+  // Once work has started, swapping in a different contractor would redirect the payments they earned.
+  // First-time assignment and clearing the contractor stay open; an admin can still step in.
+  if (contractorId && project.contractor_id && contractorId !== project.contractor_id && !has(relations, 'admin')) {
+    const started = await first<{ n: number }>(
+      c.env.DB.prepare("SELECT COUNT(*) AS n FROM milestones WHERE project_id = ? AND status != 'pending'").bind(project.id),
+    )
+    if (started?.n) throw conflict('work_started', 'Work has already started on this project, so the contractor cannot be changed. Contact support if you need to.')
+  }
 
   await c.env.DB.batch([
     c.env.DB.prepare('UPDATE projects SET contractor_id = ?, updated_at = ? WHERE id = ?').bind(contractorId, now(), project.id),
@@ -646,6 +665,29 @@ const FILE_TYPES: Record<string, string[]> = {
 }
 export const MAX_FILE_BYTES = 15 * 1024 * 1024
 
+/** True when the first bytes match what the declared file type should start with, so a renamed .exe or .html is refused. */
+export function looksLike(contentType: string, buffer: ArrayBuffer): boolean {
+  const head = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 16))
+  const bytesAt = (at: number, sig: number[]) => sig.every((value, i) => head[at + i] === value)
+  const textAt = (at: number, text: string) => bytesAt(at, [...text].map((ch) => ch.charCodeAt(0)))
+  switch (contentType) {
+    case 'image/jpeg':
+      return bytesAt(0, [0xff, 0xd8, 0xff])
+    case 'image/png':
+      return bytesAt(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    case 'image/webp':
+      return textAt(0, 'RIFF') && textAt(8, 'WEBP')
+    case 'application/pdf':
+      return textAt(0, '%PDF-')
+    case 'video/mp4':
+      return textAt(4, 'ftyp')
+    case 'video/quicktime':
+      return ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].some((atom) => textAt(4, atom))
+    default:
+      return false
+  }
+}
+
 async function loadEvidence(c: Ctx, id: string) {
   const evidence = await first<EvidenceRow>(c.env.DB.prepare('SELECT * FROM evidence WHERE id = ?').bind(id))
   if (!evidence) throw notFound('That evidence')
@@ -668,6 +710,8 @@ projects.put('/evidence/:id/file', async (c) => {
   const bytes = await c.req.arrayBuffer()
   if (bytes.byteLength === 0) throw badRequest('The file is empty.')
   if (bytes.byteLength > MAX_FILE_BYTES) throw new ApiError(413, 'payload_too_large', 'That file is larger than 15 MB.')
+
+  if (!looksLike(contentType, bytes)) throw badRequest(`That file does not look like a real ${contentType}. Please upload the original file.`)
 
   const key = `evidence/${evidence.project_id}/${evidence.id}`
   await c.env.FILES.put(key, bytes, { httpMetadata: { contentType } })

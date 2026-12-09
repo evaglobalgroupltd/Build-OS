@@ -392,6 +392,27 @@ const withdrawSchema = z.object({
 ledger.post('/wallet/withdraw', requireAuth, requireRole('client', 'diaspora_client', 'contractor', 'market_place', 'professional'), async (c) => {
   const user = c.get('user')
   const body = parse(withdrawSchema, await jsonBody(c))
+
+  if (c.env.WITHDRAW_REQUIRE_VERIFIED === 'true') {
+    const me = await first<{ verification_status: string }>(c.env.DB.prepare('SELECT verification_status FROM users WHERE id = ?').bind(user.id))
+    if (me?.verification_status !== 'verified') {
+      throw new ApiError(403, 'verification_required', 'Verify your account before withdrawing money.')
+    }
+  }
+  const dailyLimit = Number(c.env.WITHDRAW_DAILY_LIMIT_KOBO)
+  if (Number.isSafeInteger(dailyLimit) && dailyLimit > 0) {
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const recent = await first<{ s: number }>(
+      c.env.DB.prepare("SELECT COALESCE(SUM(amount_kobo), 0) AS s FROM payouts WHERE user_id = ? AND status != 'failed' AND created_at >= ?").bind(user.id, since),
+    )
+    if ((recent?.s ?? 0) + body.amountKobo > dailyLimit) {
+      throw new ApiError(409, 'daily_limit', 'That is above your daily withdrawal limit. Try a smaller amount or try again tomorrow.', {
+        limitKobo: dailyLimit,
+        usedKobo: recent?.s ?? 0,
+      })
+    }
+  }
+
   const walletId = await ensureWallet(c, user.id)
 
   const balance = await balanceOf(c, walletId)

@@ -470,3 +470,32 @@ describe('the integrity check', () => {
     await expectBooksBalance(admin.accessToken)
   })
 })
+
+describe('cancelling a project that holds money', () => {
+  it('is refused for the owner until the escrow is empty, but an admin can do it', async () => {
+    const ctx = await readyToApprove(100_000 * NAIRA)
+    await fundEscrow(ctx.client.accessToken, ctx.projectId, 100_000 * NAIRA)
+    const cancel = (token: string) => call(`/api/projects/${ctx.projectId}`, { method: 'PATCH', token, body: { status: 'cancelled' } })
+
+    const refused = await cancel(ctx.client.accessToken)
+    expect(refused.status).toBe(409)
+    expect(refused.body.error.code).toBe('escrow_not_empty')
+    expect((await cancel(ctx.admin.accessToken)).status).toBe(200)
+  })
+})
+
+describe('the daily withdrawal limit', () => {
+  const payoutBank = { bankName: 'GTBank', accountNumber: '0123456789', accountName: 'Test Person' }
+
+  it('counts everything withdrawn in the last 24 hours against the limit', async () => {
+    const user = await signUp({ role: 'contractor' })
+    await topUp(user.accessToken, 6_000_000 * NAIRA)
+    const withdraw = (naira: number) => post('/api/wallet/withdraw', user.accessToken, { amountKobo: naira * NAIRA, ...payoutBank })
+
+    expect((await withdraw(4_000_000)).status).toBe(201)
+    const over = await withdraw(2_000_000) // 4M + 2M is above the ₦5,000,000 limit in wrangler.jsonc
+    expect(over.status).toBe(409)
+    expect(over.body.error.code).toBe('daily_limit')
+    expect((await withdraw(1_000_000)).status).toBe(201) // exactly at the limit is fine
+  })
+})

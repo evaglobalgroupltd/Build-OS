@@ -47,6 +47,10 @@ export interface Env {
   PAYMENT_PROVIDER: string
   /** Shared secret that proves a payment webhook really came from the provider. wrangler secret put PAYMENT_WEBHOOK_SECRET */
   PAYMENT_WEBHOOK_SECRET: string
+  /** "true" means only accounts with verification_status = 'verified' can withdraw. Recommended in production. */
+  WITHDRAW_REQUIRE_VERIFIED?: string
+  /** Most a person can withdraw in any rolling 24 hours, in kobo. Empty or "0" means no limit. */
+  WITHDRAW_DAILY_LIMIT_KOBO?: string
 }
 
 export interface AuthUser {

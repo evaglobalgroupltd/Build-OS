@@ -8,6 +8,8 @@ declare namespace Cloudflare {
     PLATFORM_FEE_BPS: string
     PAYMENT_PROVIDER: string
     PAYMENT_WEBHOOK_SECRET: string
+    WITHDRAW_REQUIRE_VERIFIED?: string
+    WITHDRAW_DAILY_LIMIT_KOBO?: string
     TEST_MIGRATIONS: import('@cloudflare/vitest-plugin').D1Migration[]
   }
 }
