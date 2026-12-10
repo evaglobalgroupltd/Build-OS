@@ -57,6 +57,8 @@ export interface Env {
   PAYSTACK_SECRET_KEY?: string
   /** Where Paystack sends the customer after paying, for example https://your-site/wallet. Optional. */
   PAYSTACK_CALLBACK_URL?: string
+  /** "true" means a person must confirm their email address (by the link we send) before withdrawing money. */
+  REQUIRE_VERIFIED_EMAIL?: string
   /** "true" means only accounts with verification_status = 'verified' can withdraw. Recommended in production. */
   WITHDRAW_REQUIRE_VERIFIED?: string
   /** Most a person can withdraw in any rolling 24 hours, in kobo. Empty or "0" means no limit. */
@@ -279,11 +281,12 @@ export interface UserRow {
   status: 'active' | 'suspended'
   verification_status: string
   trust_score: number
+  email_verified_at: string | null
   created_at: string
 }
 
 export const USER_COLUMNS =
-  'id, email, phone, full_name, role, professional_type, country, company, status, verification_status, trust_score, created_at'
+  'id, email, phone, full_name, role, professional_type, country, company, status, verification_status, trust_score, email_verified_at, created_at'
 
 export const userPayload = (row: UserRow) => ({
   id: row.id,
@@ -297,5 +300,6 @@ export const userPayload = (row: UserRow) => ({
   status: row.status,
   verificationStatus: row.verification_status,
   trustScore: row.trust_score,
+  emailVerified: Boolean(row.email_verified_at),
   createdAt: row.created_at,
 })

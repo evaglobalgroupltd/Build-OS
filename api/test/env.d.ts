@@ -13,6 +13,7 @@ declare namespace Cloudflare {
     APP_URL?: string
     PAYSTACK_SECRET_KEY?: string
     PAYSTACK_CALLBACK_URL?: string
+    REQUIRE_VERIFIED_EMAIL?: string
     WITHDRAW_REQUIRE_VERIFIED?: string
     WITHDRAW_DAILY_LIMIT_KOBO?: string
     TEST_MIGRATIONS: import('@cloudflare/vitest-plugin').D1Migration[]

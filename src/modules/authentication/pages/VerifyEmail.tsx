@@ -4,6 +4,7 @@ import { ArrowRight, CheckCircle2, Loader2, MailCheck, ShieldAlert } from 'lucid
 import { useToast } from '@/context/ToastContext'
 import { Button } from '@/components/ui/Button'
 import { AuthLayout } from '@/layouts/AuthLayout'
+import { authApi, errorMessage, isLive } from '@/lib/api'
 
 /**
  * Verify Email — Authentication module
@@ -29,7 +30,17 @@ export function VerifyEmail() {
   useEffect(() => {
     if (!token) return
     setStatus('verifying')
-    // Demo-only: real implementation calls authService.verifyEmail(token) (Sec. 32.1)
+    if (isLive) {
+      let cancelled = false
+      authApi
+        .verifyEmail(token)
+        .then(() => !cancelled && setStatus('success'))
+        .catch(() => !cancelled && setStatus('invalid'))
+      return () => {
+        cancelled = true
+      }
+    }
+    // Demo mode (no API address configured): pretend, so the screen can still be explored.
     const timer = window.setTimeout(() => setStatus('success'), 800)
     return () => window.clearTimeout(timer)
   }, [token])
@@ -40,10 +51,18 @@ export function VerifyEmail() {
     return () => window.clearInterval(timer)
   }, [secondsLeft])
 
-  function handleResend() {
+  async function handleResend() {
     if (secondsLeft > 0) return
+    if (isLive) {
+      try {
+        await authApi.resendVerification()
+      } catch (err) {
+        // Most often: the person is not logged in, because they opened the link on another device.
+        showToast({ tone: 'error', title: 'Could not send a new link', description: `${errorMessage(err)} If you are not logged in, log in first and try again.` })
+        return
+      }
+    }
     setSecondsLeft(RESEND_SECONDS)
-    // Demo-only: real implementation calls authService.resendVerificationEmail() (Sec. 32.1)
     showToast({ tone: 'success', title: 'Verification email sent', description: 'Check your inbox for a new link.' })
   }
 
@@ -103,7 +122,7 @@ export function VerifyEmail() {
           <ShieldAlert size={22} aria-hidden="true" />
         </div>
         <p className="text-sm text-ink/60">
-          Verification links expire after 30 minutes and can only be used once. We can send a new one to your inbox.
+          Verification links expire after 24 hours and can only be used once. We can send a new one to your inbox.
         </p>
         <Button
           className="w-full"

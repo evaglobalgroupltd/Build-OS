@@ -19,7 +19,8 @@ function captureEmails() {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     if (url === 'https://api.resend.com/emails') {
-      sent.push(JSON.parse(init!.body as string))
+      const email = JSON.parse(init!.body as string) as SentEmail
+      if (!email.subject.startsWith('Verify')) sent.push(email) // sign-up's verification email is not what these tests are about
       return Response.json({ id: 'email_1' })
     }
     return realFetch(input, init)

@@ -97,9 +97,9 @@ admin.post('/admin/users', async (c) => {
   try {
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO users (id, email, phone, password_hash, full_name, role, country, company)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(id, body.email, body.phone ?? null, await hashPassword(body.password), body.fullName, body.role, body.country ?? 'Nigeria', body.company ?? null),
+        `INSERT INTO users (id, email, phone, password_hash, full_name, role, country, company, email_verified_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(id, body.email, body.phone ?? null, await hashPassword(body.password), body.fullName, body.role, body.country ?? 'Nigeria', body.company ?? null, now()),
       auditStmt(c, actor.id, 'admin.create_user', 'user', id, { role: body.role }),
     ])
   } catch (error) {

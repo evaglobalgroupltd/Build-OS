@@ -210,6 +210,10 @@ const profileSchema = z
 const forgotPasswordSchema = z.object({ email: fields.email })
 const resetPasswordSchema = z.object({ token: z.string().min(20).max(200), password: fields.password })
 
+const VERIFY_TTL_MS = 24 * 60 * 60 * 1000
+const VERIFY_MAX_PER_HOUR = 3
+const verifyEmailSchema = z.object({ token: z.string().min(20).max(200) })
+
 const RESET_TTL_MS = 30 * 60 * 1000
 const RESET_MAX_PER_HOUR = 3
 
@@ -218,6 +222,41 @@ const passwordChangeSchema = z.object({ currentPassword: z.string().min(1).max(1
 /* ---------------------------------------------------------------- routes */
 
 export const auth = new Hono<AppEnv>()
+
+/** Makes a fresh verification link for a person (older unused ones stop working) and returns its token. */
+async function createEmailVerification(c: Ctx, userId: string): Promise<string> {
+  const token = randomToken()
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE email_verifications SET used_at = ? WHERE user_id = ? AND used_at IS NULL').bind(now(), userId),
+    c.env.DB.prepare('INSERT INTO email_verifications (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)').bind(
+      newId(),
+      userId,
+      await sha256Hex(token),
+      new Date(Date.now() + VERIFY_TTL_MS).toISOString(),
+    ),
+  ])
+  return token
+}
+
+async function sendVerificationEmail(c: Ctx, person: { email: string; full_name: string }, token: string) {
+  if (!c.env.APP_URL) {
+    console.error('APP_URL is not set, so the verification link cannot be built.')
+    return
+  }
+  const link = `${c.env.APP_URL.replace(/\/+$/, '')}/verify-email?token=${token}`
+  await sendEmail(c.env, {
+    to: person.email,
+    subject: 'Verify your Build OS email',
+    text: [
+      `Welcome to Build OS, ${person.full_name}!`,
+      '',
+      'Please confirm this is your email address by opening the link below:',
+      link,
+      '',
+      'The link works once and expires in 24 hours. If you did not create a Build OS account, you can ignore this email.',
+    ].join('\n'),
+  })
+}
 
 auth.post('/auth/register', async (c) => {
   const body = parse(registerSchema, await jsonBody(c))
@@ -252,7 +291,57 @@ auth.post('/auth/register', async (c) => {
 
   const user = (await loadUser(c, id))!
   const tokens = await startSession(c, { id, role: user.role, token_version: user.token_version })
+
+  // The link is made now; the email itself goes out after the reply, so a mail problem never breaks signing up.
+  try {
+    const token = await createEmailVerification(c, id)
+    c.executionCtx.waitUntil(sendVerificationEmail(c, { email: user.email, full_name: user.full_name }, token))
+  } catch (error) {
+    console.error('Could not prepare the verification email', String(error))
+  }
   return c.json({ user: userPayload(user), ...tokens }, 201)
+})
+
+/** The link from the verification email. One use only. */
+auth.post('/auth/verify-email', async (c) => {
+  const { token } = parse(verifyEmailSchema, await jsonBody(c))
+  const invalid = () => new ApiError(400, 'invalid_verification_token', 'This verification link is invalid or has expired. Please request a new one.')
+
+  const row = await first<{ id: string; user_id: string }>(
+    c.env.DB.prepare(
+      `SELECT v.id, v.user_id FROM email_verifications v JOIN users u ON u.id = v.user_id
+        WHERE v.token_hash = ? AND v.used_at IS NULL AND v.expires_at > ? AND u.status = 'active'`,
+    ).bind(await sha256Hex(token), now()),
+  )
+  if (!row) throw invalid()
+
+  const results = await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE email_verifications SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(now(), row.id),
+    c.env.DB.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ? AND changes() > 0').bind(now(), now(), row.user_id),
+    auditStmt(c, row.user_id, 'auth.verify_email', 'user', row.user_id, undefined, true),
+  ])
+  if (results[1]!.meta.changes !== 1) throw invalid()
+  return c.json({ ok: true, message: 'Your email address is confirmed.' })
+})
+
+/** For a signed-in person who lost the email or let the link expire. */
+auth.post('/auth/resend-verification', requireAuth, async (c) => {
+  const user = c.get('user')
+  const row = await first<{ email: string; full_name: string; email_verified_at: string | null }>(
+    c.env.DB.prepare('SELECT email, full_name, email_verified_at FROM users WHERE id = ?').bind(user.id),
+  )
+  if (!row) throw unauthorized('Please sign in again.')
+  if (row.email_verified_at) return c.json({ ok: true, alreadyVerified: true })
+
+  const recent = await first<{ n: number }>(
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM email_verifications WHERE user_id = ? AND created_at > ?').bind(user.id, new Date(Date.now() - 60 * 60 * 1000).toISOString()),
+  )
+  if ((recent?.n ?? 0) >= VERIFY_MAX_PER_HOUR) {
+    throw new ApiError(429, 'too_many_requests', 'You have asked for several emails already. Please check your inbox and spam folder, or try again in an hour.')
+  }
+  const token = await createEmailVerification(c, user.id)
+  c.executionCtx.waitUntil(sendVerificationEmail(c, row, token))
+  return c.json({ ok: true })
 })
 
 auth.post('/auth/login', async (c) => {

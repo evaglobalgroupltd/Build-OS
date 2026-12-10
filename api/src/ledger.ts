@@ -457,6 +457,12 @@ ledger.post('/wallet/withdraw', requireAuth, requireRole('client', 'diaspora_cli
   const user = c.get('user')
   const body = parse(withdrawSchema, await jsonBody(c))
 
+  if (c.env.REQUIRE_VERIFIED_EMAIL === 'true') {
+    const mail = await first<{ email_verified_at: string | null }>(c.env.DB.prepare('SELECT email_verified_at FROM users WHERE id = ?').bind(user.id))
+    if (!mail?.email_verified_at) {
+      throw new ApiError(403, 'email_not_verified', 'Confirm your email address before withdrawing money. We can send you a new link.')
+    }
+  }
   if (c.env.WITHDRAW_REQUIRE_VERIFIED === 'true') {
     const me = await first<{ verification_status: string }>(c.env.DB.prepare('SELECT verification_status FROM users WHERE id = ?').bind(user.id))
     if (me?.verification_status !== 'verified') {

@@ -212,6 +212,7 @@ export interface ApiUser {
   status: string
   verificationStatus: string
   trustScore: number
+  emailVerified?: boolean
 }
 
 interface TokenResponse {
@@ -262,6 +263,16 @@ export const authApi = {
       body: { currentPassword, newPassword },
     })
     session.setTokens(data)
+  },
+
+  /** Confirms an email address using the token from the emailed link. */
+  async verifyEmail(token: string): Promise<void> {
+    await request('POST', '/auth/verify-email', { body: { token }, noRefresh: true })
+  },
+
+  /** For a signed-in person: send a fresh verification link. */
+  async resendVerification(): Promise<void> {
+    await request('POST', '/auth/resend-verification')
   },
 
   /** Asks for a reset link by email. The answer is the same whether or not the email has an account. */
