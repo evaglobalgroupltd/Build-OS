@@ -397,7 +397,35 @@ function RoleChip({
  * WORKSPACE SWITCHER
  * ============================================================================= */
 
-function WorkspaceSwitcher({
+/**
+ * Demo mode: pick any sample workspace. Live mode: your role belongs to your account,
+ * so this is just a label showing which workspace you are in.
+ */
+function WorkspaceSwitcher(props: { collapsed: boolean; tip: TipApi }) {
+  const { isLive, role } = useAuth()
+  if (!isLive) return <DemoWorkspaceSwitcher {...props} />
+
+  const Icon = roleMeta[role].icon
+  const label = roleLabels[role] ?? 'Workspace'
+  return (
+    <div
+      title={`Workspace: ${label}`}
+      className={`flex w-full items-center rounded-2xl border ${
+        props.collapsed ? 'h-11 justify-center border-transparent' : 'gap-3 border-line bg-white px-3 py-2.5'
+      }`}
+    >
+      <Icon size={18} strokeWidth={1.6} className="shrink-0 text-ink/60" aria-hidden="true" />
+      {!props.collapsed && (
+        <span className="min-w-0">
+          <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-ink/35">Workspace</span>
+          <span className="block truncate text-[13px] font-semibold text-ink">{label}</span>
+        </span>
+      )}
+    </div>
+  )
+}
+
+function DemoWorkspaceSwitcher({
   collapsed,
   tip,
 }: {

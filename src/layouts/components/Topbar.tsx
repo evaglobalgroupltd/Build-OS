@@ -23,6 +23,8 @@ import { Settings,
 import { roleLabels } from '@/config/navigation'
 import type { AppRole } from '@/config/roles'
 import { useAuth } from '@/context/AuthContext'
+import { InfoTip } from '@/components/ui/InfoTip'
+import type { HelpKey } from '@/config/helpText'
 import { useAppRoutes } from '@/config/appRoutes'
 
 /* =============================================================================
@@ -553,6 +555,7 @@ function AccountMenu() {
 
 export interface TopbarProps {
   title?: string
+  help?: HelpKey
   onMenuClick?: () => void
 
   /**
@@ -576,6 +579,7 @@ export interface TopbarProps {
 
 export function Topbar({
   title,
+  help,
   onMenuClick,
   elevated = false,
   actions,
@@ -632,9 +636,12 @@ export function Topbar({
                     Build OS workspace
                   </p>
 
-                  <h1 className="truncate font-display text-[20px] font-medium leading-tight tracking-[-0.025em] text-ink sm:text-[23px] lg:text-[25px]">
-                    {title}
-                  </h1>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <h1 className="truncate font-display text-[20px] font-medium leading-tight tracking-[-0.025em] text-ink sm:text-[23px] lg:text-[25px]">
+                      {title}
+                    </h1>
+                    {help && <InfoTip id={help} />}
+                  </div>
                 </div>
               </>
             )}

@@ -9,11 +9,16 @@ import {
   Send,
   Truck,
 } from 'lucide-react'
-import { type ComponentType } from 'react'
+import { useState, type ComponentType, type FormEvent } from 'react'
 
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { ActionButton } from '@/components/ui/ModuleActions'
+import { Button } from '@/components/ui/Button'
+import { Modal } from '@/components/ui/Modal'
+import { FormField, SelectField } from '@/components/forms/FormField'
+import { toast } from '@/context/ToastContext'
+import { createListStore } from '@/data/demoStore'
 
 type PurchaseOrderStatus =
   | 'draft'
@@ -36,7 +41,7 @@ type PurchaseOrder = {
   expectedDelivery?: string
 }
 
-const purchaseOrders: PurchaseOrder[] = [
+const initialOrders: PurchaseOrder[] = [
   {
     id: 'PO-2026-014',
     supplierName: 'Prime Build Materials Ltd.',
@@ -120,7 +125,94 @@ const statusConfig = {
   },
 }
 
+/** Shared so a new order shows up in the list straight away. BACKEND LATER: replace with an API. */
+const orderStore = createListStore<PurchaseOrder>(initialOrders)
+
+const PROJECTS = Array.from(new Set(initialOrders.map((o) => o.projectName)))
+const SUPPLIERS = Array.from(new Set(initialOrders.map((o) => o.supplierName)))
+
+function CreateOrderModal({ onClose }: { onClose: () => void }) {
+  const [supplier, setSupplier] = useState(SUPPLIERS[0] ?? '')
+  const [project, setProject] = useState(PROJECTS[0] ?? '')
+  const [item, setItem] = useState('')
+  const [quantity, setQuantity] = useState('')
+  const [amount, setAmount] = useState('')
+  const [delivery, setDelivery] = useState('')
+  const [touched, setTouched] = useState(false)
+
+  const quantityNumber = Number(quantity.replace(/[^0-9.]/g, ''))
+  const amountNumber = Number(amount.replace(/[^0-9.]/g, ''))
+
+  const errors = {
+    item: item.trim().length > 1 ? undefined : 'Say what is being ordered.',
+    quantity: quantityNumber > 0 ? undefined : 'Enter a quantity.',
+    amount: amountNumber > 0 ? undefined : 'Enter the order value.',
+  }
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    setTouched(true)
+    if (Object.values(errors).some(Boolean)) return
+
+    const formatDate = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+    // Existing orders run up to PO-2026-014, so the next one is 015.
+    const number = String(orderStore.get().length + 11).padStart(3, '0')
+
+    orderStore.add({
+      id: `PO-2026-${number}`,
+      supplierName: supplier,
+      projectName: project,
+      itemSummary: item.trim(),
+      itemCount: quantityNumber,
+      amount: amountNumber,
+      currency: '',
+      status: 'issued',
+      issuedDate: formatDate(new Date()),
+      expectedDelivery: delivery ? formatDate(new Date(delivery)) : undefined,
+    })
+    toast.success('Purchase order issued', `${supplier} has been notified`)
+    onClose()
+  }
+
+  return (
+    <Modal title="Create purchase order" subtitle="Order materials from a supplier. Payment is held in escrow until delivery is verified." onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4" noValidate>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <SelectField label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)}>
+            {SUPPLIERS.map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </SelectField>
+          <SelectField label="Project" value={project} onChange={(e) => setProject(e.target.value)}>
+            {PROJECTS.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </SelectField>
+        </div>
+
+        <FormField label="Material" value={item} onChange={(e) => setItem(e.target.value)} placeholder="e.g. Portland cement, 50kg bags" error={touched ? errors.item : undefined} autoFocus />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField label="Quantity" value={quantity} onChange={(e) => setQuantity(e.target.value)} inputMode="numeric" placeholder="150" error={touched ? errors.quantity : undefined} />
+          <FormField label="Order value (₦)" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="2,850,000" error={touched ? errors.amount : undefined} />
+        </div>
+
+        <FormField label="Expected delivery (optional)" type="date" value={delivery} onChange={(e) => setDelivery(e.target.value)} />
+
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit">Issue purchase order</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 export function PurchaseOrders() {
+  const purchaseOrders = orderStore.useItems()
+  const [creating, setCreating] = useState(false)
   const issued = purchaseOrders.filter(
     (order) => order.status !== 'draft',
   )
@@ -165,13 +257,15 @@ export function PurchaseOrders() {
           </p>
         </div>
 
-        <ActionButton message="Purchase order started" description="Pick an accepted quotation to continue" tone="info"
+        <button
+          type="button"
+          onClick={() => setCreating(true)}
           className="group inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-ink px-5 text-xs font-semibold text-white shadow-[0_10px_24px_rgba(20,40,30,0.12)] transition-all hover:-translate-y-0.5 hover:shadow-[0_14px_30px_rgba(20,40,30,0.16)]"
         >
           <Plus className="h-3.5 w-3.5" />
           Create purchase order
           <ArrowRight className="h-3.5 w-3.5 opacity-50 transition-transform group-hover:translate-x-0.5" />
-        </ActionButton>
+        </button>
       </section>
 
       {/* Executive overview */}
@@ -345,6 +439,8 @@ export function PurchaseOrders() {
           </div>
         </CardBody>
       </Card>
+
+      {creating && <CreateOrderModal onClose={() => setCreating(false)} />}
     </div>
   )
 }

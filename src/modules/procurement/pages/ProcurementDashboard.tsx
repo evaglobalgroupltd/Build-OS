@@ -14,10 +14,13 @@ import { type ComponentType } from 'react'
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 
-import { materialRequests } from '@/data/mockData'
+import { useMaterialRequests } from '@/data/procurementStore'
+import type { MaterialRequest } from '@/modules/procurement/types'
 import { ActionButton, RoleLink } from '@/components/ui/ModuleActions'
 
 export function ProcurementDashboard() {
+  const materialRequests = useMaterialRequests()
+
   const requested = materialRequests.filter(
     (request) => request.status === 'requested',
   )
@@ -595,7 +598,7 @@ function PipelineConnector() {
 function RequestAttentionRow({
   request,
 }: {
-  request: (typeof materialRequests)[number]
+  request: MaterialRequest
 }) {
   const isDisputed = request.status === 'disputed'
   const isDelivered = request.status === 'delivered'

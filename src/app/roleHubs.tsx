@@ -20,6 +20,8 @@
  * ========================================================================== */
 
 import type { ReactNode } from 'react'
+import { isLive } from '@/lib/api'
+import { LiveLedgerPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -186,8 +188,8 @@ const paymentsRoutes = (base: string) => {
   ]
 
   return (
-    <Route path={`${base}/payments`} element={<HubLayout title="Payments" tabs={tabs} />}>
-      <Route index element={<Transactions />} />
+    <Route path={`${base}/payments`} element={<HubLayout title="Payments" tabs={isLive ? [] : tabs} />}>
+      <Route index element={isLive ? <LiveWalletPage /> : <Transactions />} />
       <Route path="transactions" element={<Transactions />} />
       <Route path="requests" element={<PaymentRequests />} />
     </Route>
@@ -331,6 +333,14 @@ export const contractorRoutes = (
   <>
     <Route path={C} element={<ContractorDashboard />} />
 
+    {/* Live: the projects a client has assigned to you (milestones, evidence, payment) */}
+    {isLive && (
+      <>
+        <Route path={`${C}/work`} element={page('Your projects', <LiveProjectsPage />)} />
+        <Route path={`${C}/work/:projectId`} element={page('Project', <LiveProjectPage />)} />
+      </>
+    )}
+
     {/* Find work */}
     <Route
       path={`${C}/available`}
@@ -407,9 +417,9 @@ export const contractorRoutes = (
     />
 
     {/* Your company profile, portfolio and verification */}
-    <Route path={`${C}/company`} element={page('Company profile', <ContractorProfile />)} />
+    <Route path={`${C}/company`} element={page('Public profile', <ContractorProfile />)} />
     <Route path={`${C}/company/portfolio`} element={page('Portfolio', <ContractorPortfolio />)} />
-    <Route path={`${C}/company/verification`} element={page('Company verification', <ContractorVerification />)} />
+    <Route path={`${C}/company/verification`} element={page('Business verification', <ContractorVerification />)} />
 
     {/* Materials */}
     <Route
@@ -523,6 +533,12 @@ const P = '/app/professional'
 export const professionalRoutes = (
   <>
     <Route path={P} element={<ProfessionalDashboard />} />
+    {isLive && (
+      <>
+        <Route path={`${P}/work`} element={page('Your projects', <LiveProjectsPage />)} />
+        <Route path={`${P}/work/:projectId`} element={page('Project', <LiveProjectPage />)} />
+      </>
+    )}
 
     <Route
       path={`${P}/invitations`}
@@ -574,7 +590,7 @@ export const pmRoutes = (
       path={`${PM}/projects`}
       element={
         <ModulePage title="Assigned Projects">
-          <ProjectList />
+          {isLive ? <LiveProjectsPage /> : <ProjectList />}
         </ModulePage>
       }
     />
@@ -638,7 +654,7 @@ export const pmRoutes = (
       }
     />
 
-    <Route path={`${PM}/projects/:projectId`} element={page('Project overview', <ProjectOverview />)} />
+    <Route path={`${PM}/projects/:projectId`} element={page('Project overview', isLive ? <LiveProjectPage /> : <ProjectOverview />)} />
     {monitoringRoutes(PM)}
     {verificationRoutes(PM)}
     {settingsRoutes(PM)}
@@ -681,12 +697,12 @@ export const adminRoutes = (
       path={`${A}/projects`}
       element={
         <ModulePage title="All Projects">
-          <ProjectList />
+          {isLive ? <LiveProjectsPage /> : <ProjectList />}
         </ModulePage>
       }
     />
     <Route path={`${A}/projects/new`} element={page('Create project', <CreateProject />)} />
-    <Route path={`${A}/projects/:projectId`} element={page('Project overview', <ProjectOverview />)} />
+    <Route path={`${A}/projects/:projectId`} element={page('Project overview', isLive ? <LiveProjectPage /> : <ProjectOverview />)} />
     <Route
       path={`${A}/marketplace`}
       element={<HubLayout title="Marketplace" tabs={tabsOf(`${A}/marketplace`, [['Listings', ''], ['Catalogue', 'catalogue'], ['Analytics', 'analytics']])} />}
@@ -711,7 +727,7 @@ export const adminRoutes = (
       element={
         <HubLayout
           title="Escrow Oversight"
-          tabs={tabsOf(`${A}/escrow`, [
+          tabs={isLive ? [] : tabsOf(`${A}/escrow`, [
             ['Wallet', ''],
             ['Transactions', 'transactions'],
             ['Payment approvals', 'approvals'],
@@ -722,7 +738,7 @@ export const adminRoutes = (
         />
       }
     >
-      <Route index element={<Wallet />} />
+      <Route index element={isLive ? <LiveLedgerPage /> : <Wallet />} />
       <Route path="transactions" element={<Transactions />} />
       <Route path="approvals" element={<PaymentApprovals />} />
       <Route path="requests" element={<PaymentRequests />} />

@@ -41,8 +41,17 @@ import { adminRoutes, contractorRoutes, marketRoutes, pmRoutes, professionalRout
 /* -------------------------------------------------------------------------- */
 
 function RequireAuth() {
-  const { isAuthenticated } = useAuth()
+  const { isAuthenticated, isLoading } = useAuth()
   const { pathname } = useLocation()
+
+  // Live mode: a saved session is being restored. Do not bounce a signed-in person to /login meanwhile.
+  if (isLoading) {
+    return (
+      <div role="status" className="flex min-h-screen items-center justify-center text-sm text-ink/50">
+        Loading your workspace…
+      </div>
+    )
+  }
 
   if (!isAuthenticated) return <Navigate to="/login" replace state={{ from: pathname }} />
   return <Outlet />

@@ -11,6 +11,8 @@ import {
   verificationRoutes,
 } from '@/app/roleHubs'
 import { projects } from '@/data/mockData'
+import { isLive } from '@/lib/api'
+import { LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import type { Project } from '@/modules/projects/types'
 
 import {
@@ -150,10 +152,19 @@ export const clientHubRoutes = (
     />
 
     {/* ---------------- Projects ---------------- */}
-    <Route path="/app/client/projects" element={<ClientProjectsPage />} />
-    <Route path="/app/client/projects/new" element={<CreateProjectPage />} />
+    <Route
+      path="/app/client/projects"
+      element={isLive ? <ModulePage title="Your projects"><LiveProjectsPage /></ModulePage> : <ClientProjectsPage />}
+    />
+    <Route
+      path="/app/client/projects/new"
+      element={isLive ? <ModulePage title="Your projects"><LiveProjectsPage /></ModulePage> : <CreateProjectPage />}
+    />
     <Route path="/app/client/questionnaire" element={<CreateProjectPage />} />
-    <Route path="/app/client/projects/:projectId" element={<ClientProjectPage />} />
+    <Route
+      path="/app/client/projects/:projectId"
+      element={isLive ? <ModulePage title="Project"><LiveProjectPage /></ModulePage> : <ClientProjectPage />}
+    />
     <Route path="/app/client/projects/:projectId/edit" element={<EditProjectPage />} />
     <Route
       path="/app/client/projects/:projectId/details"
@@ -201,8 +212,8 @@ export const clientHubRoutes = (
     />
 
     {/* ---------------- Escrow ---------------- */}
-    <Route path="/app/client/escrow" element={<HubLayout title="Escrow" tabs={escrowTabs} />}>
-      <Route index element={<Wallet />} />
+    <Route path="/app/client/escrow" element={<HubLayout title="Escrow" tabs={isLive ? [] : escrowTabs} />}>
+      <Route index element={isLive ? <LiveWalletPage /> : <Wallet />} />
       <Route path="transactions" element={<Transactions />} />
       <Route path="fund" element={<Funding />} />
       <Route path="approvals" element={<PaymentApprovals />} />

@@ -460,7 +460,7 @@ export function MarketDashboard() {
                 Buyers browsing those categories can't currently find anything from you.
               </p>
 
-              <RoleLink route="catalogue"
+              <RoleLink route="catalogue" to="/app/market/catalogue?new=1"
                 className="mt-2.5 text-[11px] font-bold text-[#B85C12] underline underline-offset-2"
               >
                 Add catalogue items
@@ -715,7 +715,7 @@ export function MarketDashboard() {
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 
-          <RoleLink route="catalogue"
+          <RoleLink route="catalogue" to="/app/market/catalogue?new=1"
             className="
               group
               flex

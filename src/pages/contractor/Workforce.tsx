@@ -43,6 +43,7 @@ import {
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
+import { InfoTip } from '@/components/ui/InfoTip'
 import { Modal } from '@/components/ui/Modal'
 import { RoleLink } from '@/components/ui/ModuleActions'
 import { FormField, SelectField, TextAreaField } from '@/components/forms/FormField'
@@ -720,6 +721,11 @@ export function BuildTeamPage() {
           ))}
         </select>
       </div>
+
+      <p className="flex items-center gap-1.5 text-xs text-ink/50">
+        Tap an access chip on a card to switch it on or off for that person.
+        <InfoTip id="siteAccess" />
+      </p>
 
       {visible.length === 0 ? (
         <EmptyState

@@ -1,5 +1,6 @@
 
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   BadgeCheck,
   Boxes,
@@ -18,6 +19,11 @@ import {
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
 
 import { ActionButton, RoleLink } from '@/components/ui/ModuleActions'
+import { Button } from '@/components/ui/Button'
+import { Modal } from '@/components/ui/Modal'
+import { FormField, SelectField } from '@/components/forms/FormField'
+import { toast } from '@/context/ToastContext'
+import { createListStore } from '@/data/demoStore'
 type ProductStatus = 'In Stock' | 'Low Stock' | 'Out of Stock'
 
 interface MarketProduct {
@@ -34,7 +40,7 @@ interface MarketProduct {
   imageLabel: string
 }
 
-const products: MarketProduct[] = [
+const initialProducts: MarketProduct[] = [
   {
     id: 'cement-001',
     name: 'Dangote Cement',
@@ -115,6 +121,9 @@ const products: MarketProduct[] = [
   },
 ]
 
+/** Shared so a new material shows up in the grid straight away. BACKEND LATER: replace with an API. */
+const catalogueStore = createListStore<MarketProduct>(initialProducts)
+
 const categories = [
   'All materials',
   'Cement & Concrete',
@@ -126,7 +135,96 @@ const categories = [
   'Electrical',
 ]
 
+const STOCK_OPTIONS: ProductStatus[] = ['In Stock', 'Low Stock', 'Out of Stock']
+
+function AddMaterialModal({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState('')
+  const [category, setCategory] = useState(categories[1]!)
+  const [specification, setSpecification] = useState('')
+  const [unit, setUnit] = useState('')
+  const [price, setPrice] = useState('')
+  const [quantity, setQuantity] = useState('')
+  const [delivery, setDelivery] = useState('7')
+  const [stock, setStock] = useState<ProductStatus>('In Stock')
+  const [touched, setTouched] = useState(false)
+
+  const priceNumber = Number(price.replace(/[^0-9.]/g, ''))
+  const quantityNumber = Number(quantity.replace(/[^0-9.]/g, ''))
+
+  const errors = {
+    name: name.trim().length > 1 ? undefined : 'Enter the material name.',
+    unit: unit.trim() ? undefined : 'Say how it is sold, e.g. 50kg bag.',
+    price: priceNumber > 0 ? undefined : 'Enter a price per unit.',
+    quantity: quantityNumber > 0 ? undefined : 'Enter the quantity you have.',
+  }
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    setTouched(true)
+    if (Object.values(errors).some(Boolean)) return
+
+    catalogueStore.add({
+      id: `custom-${Date.now()}`,
+      name: name.trim(),
+      category,
+      specification: specification.trim() || 'Specification to be added',
+      unit: unit.trim(),
+      price: priceNumber.toLocaleString('en-NG'),
+      stock,
+      quantity: `${quantityNumber.toLocaleString('en-NG')} ${unit.trim()} available`,
+      delivery: `${delivery || '7'} days`,
+      verified: false,
+      imageLabel: name.trim().slice(0, 3).toUpperCase(),
+    })
+    toast.success('Material added to your catalogue', 'It is listed now and goes for verification')
+    onClose()
+  }
+
+  return (
+    <Modal title="Add material" subtitle="List something you supply. Buyers can request quotations for it straight away." onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4" noValidate>
+        <FormField label="Material name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Roofing sheet (long span)" error={touched ? errors.name : undefined} autoFocus />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <SelectField label="Category" value={category} onChange={(e) => setCategory(e.target.value)}>
+            {categories.slice(1).map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </SelectField>
+          <SelectField label="Availability" value={stock} onChange={(e) => setStock(e.target.value as ProductStatus)}>
+            {STOCK_OPTIONS.map((o) => (
+              <option key={o}>{o}</option>
+            ))}
+          </SelectField>
+        </div>
+
+        <FormField label="Specification" value={specification} onChange={(e) => setSpecification(e.target.value)} placeholder="Grade, size or standard (optional)" />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField label="Sold per" value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="e.g. 50kg bag" error={touched ? errors.unit : undefined} />
+          <FormField label="Price per unit (₦)" value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" placeholder="11,250" error={touched ? errors.price : undefined} />
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField label="Quantity available" value={quantity} onChange={(e) => setQuantity(e.target.value)} inputMode="numeric" placeholder="500" error={touched ? errors.quantity : undefined} />
+          <FormField label="Delivery time (days)" value={delivery} onChange={(e) => setDelivery(e.target.value)} inputMode="numeric" />
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit">Add to catalogue</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 export function Catalogue() {
+  const products = catalogueStore.useItems()
+  const [params, setParams] = useSearchParams()
+  const [adding, setAdding] = useState(params.get('new') === '1')
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState(categories[0]!)
   const [stockOnly, setStockOnly] = useState(false)
@@ -140,7 +238,7 @@ export function Catalogue() {
         (!stockOnly || product.stock === 'In Stock') &&
         (q === '' || `${product.name} ${product.specification} ${product.category}`.toLowerCase().includes(q)),
     )
-  }, [query, category, stockOnly])
+  }, [products, query, category, stockOnly])
 
   const inStockProducts = products.filter(
     (product) => product.stock === 'In Stock',
@@ -238,8 +336,9 @@ export function Catalogue() {
                 Procurement requests
               </RoleLink>
 
-              <ActionButton message="Draft listing created" description="Add a price and photos to publish it" tone="info"
+              <button
                 type="button"
+                onClick={() => setAdding(true)}
                 className="
                   inline-flex
                   items-center
@@ -258,7 +357,7 @@ export function Catalogue() {
               >
                 <Package className="h-3.5 w-3.5" />
                 Add material
-              </ActionButton>
+              </button>
 
             </div>
 
@@ -666,6 +765,19 @@ export function Catalogue() {
 
       </div>
 
+
+      {adding && (
+        <AddMaterialModal
+          onClose={() => {
+            setAdding(false)
+            if (params.get('new')) {
+              const next = new URLSearchParams(params)
+              next.delete('new')
+              setParams(next, { replace: true })
+            }
+          }}
+        />
+      )}
     </div>
   )
 }

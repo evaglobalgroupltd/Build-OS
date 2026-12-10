@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   CalendarDays,
   ChevronDown,
@@ -13,6 +14,9 @@ import {
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { ActionButton } from '@/components/ui/ModuleActions'
+import { useAppRoutes } from '@/config/appRoutes'
+import { toast } from '@/context/ToastContext'
+import { materialRequestStore } from '@/data/procurementStore'
 
 type MaterialLine = {
   id: number
@@ -34,6 +38,9 @@ const units = [
 ]
 
 export function CreateRequest() {
+  const navigate = useNavigate()
+  const app = useAppRoutes()
+
   const [lines, setLines] = useState<MaterialLine[]>([
     {
       id: 1,
@@ -87,19 +94,37 @@ export function CreateRequest() {
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    const request = {
-      projectId,
-      phase,
-      boqReference,
-      deliveryLocation,
-      requiredDate,
-      notes,
-      materials: lines,
+    const complete = lines.filter((line) => line.item.trim() && Number(line.quantity) > 0)
+
+    if (!projectId) {
+      toast.error('Choose a project', 'Every request belongs to a project')
+      return
     }
 
-    console.log('Create material request:', request)
+    if (complete.length === 0) {
+      toast.error('Add at least one material', 'Give each item a name and a quantity')
+      return
+    }
 
-    // TODO: connect to procurement API/action.
+    // BACKEND LATER: send to the procurement API instead of the in-memory store.
+    const today = new Date().toISOString()
+    materialRequestStore.add(
+      ...complete.map((line, index) => ({
+        id: `m-${Date.now()}-${index}`,
+        projectId,
+        item: line.item.trim() + (line.specification.trim() ? ` (${line.specification.trim()})` : ''),
+        quantity: `${line.quantity} ${line.unit}`,
+        status: 'requested' as const,
+        notes: notes.trim() || undefined,
+        requestedDate: today,
+      })),
+    )
+
+    toast.success(
+      `${complete.length} material${complete.length === 1 ? '' : 's'} requested`,
+      'Suppliers can now send quotations',
+    )
+    navigate(app.to('procurement'))
   }
 
   return (

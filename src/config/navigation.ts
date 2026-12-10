@@ -1,4 +1,5 @@
 
+import { isLive } from '@/lib/api'
 import type { UserRole, NavItem } from '@/types'
 
 /**
@@ -221,7 +222,7 @@ export const navByRole: Record<UserRole, NavItem[]> = {
     },
 
     {
-      label: 'Company Profile',
+      label: 'Public Profile',
       path: '/app/contractor/company',
       icon: 'Building2',
     },
@@ -237,6 +238,8 @@ export const navByRole: Record<UserRole, NavItem[]> = {
       path: '/app/contractor/verification',
       icon: 'ShieldCheck',
     },
+
+    ...(isLive ? [{ label: 'My Projects', path: '/app/contractor/work', icon: 'FolderKanban' }] : []),
   ],
 
   /* =========================================================================
@@ -468,6 +471,8 @@ export const navByRole: Record<UserRole, NavItem[]> = {
       path: '/app/professional/verification',
       icon: 'ShieldCheck',
     },
+
+    ...(isLive ? [{ label: 'My Projects', path: '/app/professional/work', icon: 'FolderKanban' }] : []),
   ],
 
   /* =========================================================================

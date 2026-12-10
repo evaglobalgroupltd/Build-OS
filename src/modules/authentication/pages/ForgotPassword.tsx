@@ -5,7 +5,6 @@ import { useToast } from '@/context/ToastContext'
 import { Button } from '@/components/ui/Button'
 import { FormField } from '@/components/forms/FormField'
 import { AuthLayout } from '@/layouts/AuthLayout'
-import { authApi, errorMessage, isLive } from '@/lib/api'
 
 /**
  * Forgot Password — Authentication module
@@ -27,7 +26,7 @@ export function ForgotPassword() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isSent, setIsSent] = useState(false)
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!email.trim()) {
       setError('Enter your email address.')
@@ -40,20 +39,7 @@ export function ForgotPassword() {
     setError(undefined)
 
     setIsSubmitting(true)
-    if (isLive) {
-      try {
-        await authApi.forgotPassword(email.trim())
-      } catch (err) {
-        setIsSubmitting(false)
-        setError(errorMessage(err))
-        return
-      }
-      setIsSubmitting(false)
-      setIsSent(true)
-      showToast({ tone: 'success', title: 'Check your email', description: 'If an account exists, a reset link is on its way.' })
-      return
-    }
-    // Demo mode (no API address configured): pretend, so the screen can still be explored.
+    // Demo-only: real implementation calls authService.requestPasswordReset (Sec. 32.1)
     window.setTimeout(() => {
       setIsSubmitting(false)
       setIsSent(true)

@@ -12,10 +12,12 @@ import { type ComponentType } from 'react'
 
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
 import { MaterialRequestList } from '@/modules/procurement/components/MaterialRequestList'
-import { materialRequests } from '@/data/mockData'
+import { useMaterialRequests } from '@/data/procurementStore'
 import { RoleLink } from '@/components/ui/ModuleActions'
 
 export function MaterialRequests() {
+  const materialRequests = useMaterialRequests()
+
   const requested = materialRequests.filter(
     (request) => request.status === 'requested',
   ).length

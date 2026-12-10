@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRight, Check, Loader2, ShieldCheck } from 'lucide-react'
 
 import { useAuth } from '@/context/AuthContext'
+import { ApiError, errorMessage } from '@/lib/api'
+import { roleHomePath } from '@/config/roleUi'
 import { useToast } from '@/context/ToastContext'
 import { Button } from '@/components/ui/Button'
 import { FormField } from '@/components/forms/FormField'
@@ -62,7 +64,7 @@ type LoginErrors = {
 ───────────────────────────────────────────── */
 
 export function Login() {
-  const { login } = useAuth()
+  const { login, signIn, isLive } = useAuth()
   const { showToast } = useToast()
   const navigate = useNavigate()
 
@@ -111,6 +113,32 @@ export function Login() {
     if (!validate()) return
 
     setIsSubmitting(true)
+
+    /* LIVE MODE: sign in with the real API. The account decides the role, and so the destination. */
+    if (isLive) {
+      if (identifierKind === 'phone') {
+        setIsSubmitting(false)
+        setErrors({ email: 'Phone sign-in is not available yet. Use your email address.' })
+        focusField(formRef.current, 'username')
+        return
+      }
+
+      signIn(email.trim().toLowerCase(), password, remember)
+        .then((account) => {
+          showToast({ tone: 'success', title: 'Welcome back', description: `Signed in as ${account.fullName}.` })
+          navigate(roleHomePath[account.role])
+        })
+        .catch((error: unknown) => {
+          setIsSubmitting(false)
+          if (error instanceof ApiError && error.code === 'unauthorized') {
+            setErrors({ password: 'Email or password is incorrect.' })
+            focusField(formRef.current, 'current-password')
+          } else {
+            showToast({ tone: 'error', title: 'Could not sign you in', description: errorMessage(error) })
+          }
+        })
+      return
+    }
 
     /*
      * Authentication should be handled by AuthContext/authService.

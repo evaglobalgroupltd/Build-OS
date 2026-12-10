@@ -1,0 +1,1340 @@
+/* =============================================================================
+ * src/pages/live/LiveWorkspace.tsx
+ *
+ * The screens that run on the REAL backend (shown only when the app is connected
+ * to the API; demo mode keeps its sample screens). One file on purpose:
+ *
+ *   LiveProjectsPage   projects you can see, and creating a project
+ *   LiveProjectPage    one project: people, escrow, milestones and the whole
+ *                      work -> evidence -> verify -> approve & pay workflow
+ *   LiveWalletPage     wallet balance, adding money, withdrawing, activity
+ *   LiveLedgerPage     admin: are the books balanced, recent money movements,
+ *                      payouts to mark as paid
+ *
+ * Which buttons a person sees depends on how they relate to the project
+ * (owner, contractor, project manager, admin); the server enforces the same rules.
+ * ========================================================================== */
+
+import { useEffect, useRef, useState, type DependencyList, type FormEvent, type ReactNode } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import {
+  ArrowRight,
+  BadgeCheck,
+  Banknote,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  FolderKanban,
+  Landmark,
+  Plus,
+  ShieldCheck,
+  Upload,
+  UserPlus,
+  Wallet,
+  XCircle,
+} from 'lucide-react'
+
+import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { Modal } from '@/components/ui/Modal'
+import { FormField, SelectField, TextAreaField } from '@/components/forms/FormField'
+import { useAuth } from '@/context/AuthContext'
+import { toast } from '@/context/ToastContext'
+import { ApiError, apiClient, errorMessage, formatKobo, nairaToKobo } from '@/lib/api'
+
+/* ------------------------------------------------------------------ types */
+
+interface Person {
+  id: string
+  fullName: string
+  company: string | null
+}
+
+interface DirectoryPerson extends Person {
+  country?: string
+  role: string
+  professionalType: string | null
+  verificationStatus: string
+  trustScore: number
+}
+
+interface Project {
+  id: string
+  ownerId: string
+  name: string
+  description: string | null
+  location: string | null
+  stage: string
+  status: string
+  budgetKobo: number | null
+  contractorId: string | null
+  pmId: string | null
+  milestoneCount?: number
+  totalKobo?: number
+  approvedKobo?: number
+  relations?: string[]
+}
+
+type MilestoneStatus = 'pending' | 'in_progress' | 'submitted' | 'under_review' | 'approved' | 'rejected' | 'disputed'
+
+interface Milestone {
+  id: string
+  position: number
+  title: string
+  description: string | null
+  amountKobo: number
+  dueDate: string | null
+  status: MilestoneStatus
+  rejectedReason: string | null
+}
+
+interface Evidence {
+  id: string
+  kind: string
+  title: string
+  note: string | null
+  fileName: string | null
+  fileSize: number | null
+  fileUrl: string | null
+  status: 'submitted' | 'verified' | 'rejected'
+  reviewNote: string | null
+}
+
+interface Escrow {
+  balanceKobo: number
+  fundedKobo: number
+  releasedKobo: number
+  refundedKobo: number
+  plannedKobo: number
+  approvedKobo: number
+  shortfallKobo: number
+}
+
+interface Activity {
+  id: number
+  amountKobo: number
+  kind: string
+  description: string | null
+  createdAt: string
+}
+
+interface Payment {
+  id: string
+  reference: string
+  amountKobo: number
+  status: 'pending' | 'succeeded' | 'failed'
+  createdAt: string
+}
+
+interface Payout {
+  id: string
+  userId: string
+  amountKobo: number
+  bankName: string
+  accountLast4: string
+  accountName: string
+  status: 'pending' | 'paid' | 'failed'
+  createdAt: string
+}
+
+/* ---------------------------------------------------------------- helpers */
+
+/** Loads data, keeps the old data on screen while reloading, and exposes reload(). */
+function useLoad<T>(load: () => Promise<T>, deps: DependencyList) {
+  const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true })
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    let alive = true
+    setState((s) => ({ ...s, loading: true, error: null }))
+    load()
+      .then((data) => alive && setState({ data, error: null, loading: false }))
+      .catch((error) => alive && setState((s) => ({ ...s, error: errorMessage(error), loading: false })))
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, tick])
+
+  return { ...state, reload: () => setTick((n) => n + 1) }
+}
+
+/** Runs one action at a time, tells the person what happened, and reports whether it worked. */
+function useAction() {
+  const [busy, setBusy] = useState(false)
+  const run = async (fn: () => Promise<unknown>, success?: string): Promise<boolean> => {
+    setBusy(true)
+    try {
+      await fn()
+      if (success) toast.success(success)
+      return true
+    } catch (error) {
+      toast.error('That did not work', errorMessage(error))
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { busy, run }
+}
+
+function usePaths() {
+  const { pathname } = useLocation()
+  const { role } = useAuth()
+  const base = pathname.split('/').slice(0, 3).join('/') // e.g. /app/contractor
+  const worker = role === 'contractor' || role === 'professional'
+  const earner = role === 'contractor' || role === 'professional' || role === 'market_place'
+  return {
+    base,
+    projects: worker ? `${base}/work` : `${base}/projects`,
+    wallet: earner ? `${base}/payments` : `${base}/escrow`,
+  }
+}
+
+const MILESTONE_STATUS: Record<MilestoneStatus, { label: string; tone: 'neutral' | 'amber' | 'teal' | 'brick' }> = {
+  pending: { label: 'Not started', tone: 'neutral' },
+  in_progress: { label: 'In progress', tone: 'amber' },
+  submitted: { label: 'Awaiting verification', tone: 'amber' },
+  under_review: { label: 'Awaiting client approval', tone: 'amber' },
+  approved: { label: 'Approved and paid', tone: 'teal' },
+  rejected: { label: 'Sent back', tone: 'brick' },
+  disputed: { label: 'Disputed', tone: 'brick' },
+}
+
+const shortDate = (value: string) => new Date(value).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+
+function Panel({ title, action, children }: { title?: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-line bg-white p-5 shadow-sm">
+      {(title || action) && (
+        <div className="mb-4 flex items-center justify-between gap-3">
+          {title && <h2 className="text-sm font-semibold text-ink">{title}</h2>}
+          {action}
+        </div>
+      )}
+      {children}
+    </section>
+  )
+}
+
+function Stat({ label, value, tone = 'ink' }: { label: string; value: string; tone?: 'ink' | 'teal' | 'brick' }) {
+  const color = tone === 'teal' ? 'text-teal' : tone === 'brick' ? 'text-brick' : 'text-ink'
+  return (
+    <div className="rounded-xl border border-line bg-paper px-4 py-3">
+      <dd className={`text-lg font-semibold ${color}`}>{value}</dd>
+      <dt className="mt-0.5 text-[11px] font-medium text-ink/45">{label}</dt>
+    </div>
+  )
+}
+
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="rounded-2xl border border-brick/20 bg-brick/5 p-6 text-center">
+      <p className="text-sm font-semibold text-ink">We could not load this.</p>
+      <p className="mt-1 text-sm text-ink/55">{message}</p>
+      <Button size="sm" variant="secondary" className="mt-4" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  )
+}
+
+const Loading = ({ what = 'Loading…' }: { what?: string }) => (
+  <div role="status" className="py-16 text-center text-sm text-ink/45">
+    {what}
+  </div>
+)
+
+/** Modal that asks for a reason (rejecting, sending back). */
+function ReasonModal({ title, label, confirm, onClose, onSubmit }: { title: string; label: string; confirm: string; onClose: () => void; onSubmit: (reason: string) => Promise<boolean> }) {
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const valid = reason.trim().length >= 3
+  return (
+    <Modal title={title} onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault()
+          if (!valid) return
+          setBusy(true)
+          if (await onSubmit(reason.trim())) onClose()
+          setBusy(false)
+        }}
+      >
+        <TextAreaField label={label} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Be specific so they can fix it." autoFocus />
+        <div className="flex justify-end gap-3">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="danger" disabled={!valid || busy}>
+            {busy ? 'Sending…' : confirm}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/* =============================================================================
+ * PROJECTS LIST
+ * ========================================================================== */
+
+export function LiveProjectsPage() {
+  const { role } = useAuth()
+  const paths = usePaths()
+  const { pathname, search } = useLocation()
+  const navigate = useNavigate()
+  const canCreate = role === 'client' || role === 'diaspora_client'
+  const [creating, setCreating] = useState(canCreate && (pathname.endsWith('/new') || search.includes('new=1')))
+
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ projects: Project[] }>('/projects', { params: { limit: 50 } }), [])
+  const projects = data?.projects ?? []
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-ink/55">
+          {loading && !data ? 'Loading projects…' : `${projects.length} project${projects.length === 1 ? '' : 's'}`}
+        </p>
+        {canCreate && (
+          <Button icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)}>
+            New project
+          </Button>
+        )}
+      </div>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+
+      {data && projects.length === 0 && (
+        <EmptyState
+          icon={FolderKanban}
+          title={canCreate ? 'Start your first project' : 'No projects yet'}
+          description={
+            canCreate
+              ? 'Create a project, add its milestones, fund the escrow and invite a contractor.'
+              : role === 'contractor'
+                ? 'Projects appear here once a client assigns you to them.'
+                : 'Projects you are part of will appear here.'
+          }
+          action={canCreate ? <Button onClick={() => setCreating(true)}>Create a project</Button> : undefined}
+        />
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {projects.map((project) => {
+          const total = project.totalKobo ?? 0
+          const percent = total > 0 ? Math.round(((project.approvedKobo ?? 0) / total) * 100) : 0
+          return (
+            <Link key={project.id} to={`${paths.projects}/${project.id}`} className="group rounded-2xl border border-line bg-white p-5 shadow-sm transition hover:shadow-md">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-semibold text-ink">{project.name}</h3>
+                  <p className="mt-0.5 text-sm text-ink/50">{project.location || 'No location yet'}</p>
+                </div>
+                <Badge tone={project.status === 'active' ? 'teal' : 'neutral'}>{project.status.replace('_', ' ')}</Badge>
+              </div>
+              <div className="mt-4 flex items-center justify-between text-xs text-ink/55">
+                <span>
+                  {project.milestoneCount ?? 0} milestone{project.milestoneCount === 1 ? '' : 's'} · {percent}% paid
+                </span>
+                <span className="font-semibold text-ink/70">{project.budgetKobo !== null ? formatKobo(project.budgetKobo) : 'No budget set'}</span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink/[0.06]" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="Share of milestones paid">
+                <div className="h-full rounded-full bg-teal" style={{ width: `${percent}%` }} />
+              </div>
+              <span className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-ink/60 transition group-hover:text-ink">
+                Open project <ArrowRight className="h-3.5 w-3.5" />
+              </span>
+            </Link>
+          )
+        })}
+      </div>
+
+      {creating && (
+        <CreateProjectModal
+          onClose={() => {
+            setCreating(false)
+            if (pathname.endsWith('/new')) navigate(paths.projects, { replace: true })
+          }}
+          onCreated={(id) => navigate(`${paths.projects}/${id}`)}
+        />
+      )}
+    </div>
+  )
+}
+
+function CreateProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
+  const [name, setName] = useState('')
+  const [location, setLocation] = useState('')
+  const [budget, setBudget] = useState('')
+  const [stage, setStage] = useState('idea')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+
+  const nameError = name.trim().length >= 2 ? undefined : 'Give the project a name.'
+  const budgetKobo = budget.trim() ? nairaToKobo(budget) : undefined
+  const budgetError = budget.trim() && !(budgetKobo! > 0) ? 'Enter a budget in naira, or leave it blank.' : undefined
+
+  return (
+    <Modal title="New project" subtitle="You can change all of this later." onClose={onClose}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={async (event: FormEvent) => {
+          event.preventDefault()
+          setTouched(true)
+          if (nameError || budgetError) return
+          let id = ''
+          const ok = await run(async () => {
+            const res = await apiClient.post<{ project: Project }>('/projects', {
+              name: name.trim(),
+              location: location.trim() || undefined,
+              budgetKobo,
+              stage,
+            })
+            id = res.project.id
+          }, 'Project created')
+          if (ok) onCreated(id)
+        }}
+      >
+        <FormField label="Project name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Maitama duplex" error={touched ? nameError : undefined} autoFocus />
+        <FormField label="Location" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Maitama, Abuja" />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField label="Budget (₦)" value={budget} onChange={(e) => setBudget(e.target.value)} inputMode="decimal" placeholder="50,000,000" error={touched ? budgetError : undefined} />
+          <SelectField label="Stage" value={stage} onChange={(e) => setStage(e.target.value)}>
+            {['idea', 'design', 'construction', 'finishing'].map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </SelectField>
+        </div>
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            {busy ? 'Creating…' : 'Create project'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/* =============================================================================
+ * ONE PROJECT
+ * ========================================================================== */
+
+interface ProjectResponse {
+  project: Project
+  people: { owner: Person | null; contractor: Person | null; pm: Person | null }
+  milestones: Milestone[]
+}
+
+export function LiveProjectPage() {
+  const { projectId = '' } = useParams()
+  const paths = usePaths()
+  const [fundOpen, setFundOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [picking, setPicking] = useState<'contractor' | 'pm' | null>(null)
+
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<ProjectResponse>(`/projects/${projectId}`), [projectId])
+  const relations = data?.project.relations ?? []
+  const isOwner = relations.includes('owner')
+  const isAdmin = relations.includes('admin')
+  const canSeeMoney = relations.some((r) => ['owner', 'contractor', 'pm', 'admin'].includes(r))
+
+  const escrow = useLoad(
+    () => (canSeeMoney ? apiClient.get<{ escrow: Escrow }>(`/projects/${projectId}/escrow`).then((r) => r.escrow) : Promise.resolve(null)),
+    [projectId, canSeeMoney],
+  )
+  const refreshAll = () => {
+    reload()
+    escrow.reload()
+  }
+
+  if (error && !data) {
+    return (
+      <div className="space-y-4">
+        <Link to={paths.projects} className="text-sm font-semibold text-ink/55 hover:text-ink">
+          ← All projects
+        </Link>
+        <LoadError message={error} onRetry={reload} />
+      </div>
+    )
+  }
+  if (!data) return <Loading what={loading ? 'Loading project…' : ''} />
+
+  const { project, people, milestones } = data
+  const planned = milestones.reduce((sum, m) => sum + m.amountKobo, 0)
+
+  return (
+    <div className="space-y-5">
+      <Link to={paths.projects} className="text-sm font-semibold text-ink/55 hover:text-ink">
+        ← All projects
+      </Link>
+
+      <Panel>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-ink">{project.name}</h2>
+            <p className="mt-1 text-sm text-ink/55">{project.location || 'No location yet'}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Badge tone={project.status === 'active' ? 'teal' : 'neutral'}>{project.status.replace('_', ' ')}</Badge>
+            <Badge tone="neutral">{project.stage}</Badge>
+          </div>
+        </div>
+
+        <dl className="mt-5 grid gap-3 sm:grid-cols-3">
+          <Stat label="Budget" value={project.budgetKobo !== null ? formatKobo(project.budgetKobo) : 'Not set'} />
+          <Stat label="Planned in milestones" value={formatKobo(planned)} />
+          <Stat label="Paid out so far" value={formatKobo(milestones.filter((m) => m.status === 'approved').reduce((s, m) => s + m.amountKobo, 0))} tone="teal" />
+        </dl>
+
+        <div className="mt-5 grid gap-3 border-t border-line pt-5 sm:grid-cols-3">
+          <PersonRow label="Client" person={people.owner} />
+          <PersonRow
+            label="Contractor"
+            person={people.contractor}
+            action={(isOwner || isAdmin) && <Button size="sm" variant="secondary" icon={<UserPlus className="h-3.5 w-3.5" />} onClick={() => setPicking('contractor')}>{people.contractor ? 'Change' : 'Assign'}</Button>}
+          />
+          <PersonRow
+            label="Project manager"
+            person={people.pm}
+            action={isAdmin && <Button size="sm" variant="secondary" icon={<UserPlus className="h-3.5 w-3.5" />} onClick={() => setPicking('pm')}>{people.pm ? 'Change' : 'Assign'}</Button>}
+          />
+        </div>
+      </Panel>
+
+      {canSeeMoney && (
+        <Panel
+          title="Escrow"
+          action={
+            isOwner && (
+              <Button size="sm" icon={<Banknote className="h-4 w-4" />} onClick={() => setFundOpen(true)}>
+                Fund escrow
+              </Button>
+            )
+          }
+        >
+          {escrow.data ? (
+            <>
+              <dl className="grid gap-3 sm:grid-cols-4">
+                <Stat label="Held in escrow" value={formatKobo(escrow.data.balanceKobo)} tone="teal" />
+                <Stat label="Funded in total" value={formatKobo(escrow.data.fundedKobo)} />
+                <Stat label="Released to contractor" value={formatKobo(escrow.data.releasedKobo)} />
+                <Stat label="Still to cover" value={formatKobo(escrow.data.shortfallKobo)} tone={escrow.data.shortfallKobo > 0 ? 'brick' : 'ink'} />
+              </dl>
+              <p className="mt-3 text-xs text-ink/50">
+                Money in escrow is released to the contractor only when you approve a milestone that the project manager has verified.
+                {escrow.data.shortfallKobo > 0 && ` Add ${formatKobo(escrow.data.shortfallKobo)} so every unpaid milestone is covered.`}
+              </p>
+            </>
+          ) : (
+            <Loading />
+          )}
+        </Panel>
+      )}
+
+      <Panel
+        title={`Milestones (${milestones.length})`}
+        action={
+          (isOwner || isAdmin) && (
+            <Button size="sm" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => setAdding(true)}>
+              Add milestone
+            </Button>
+          )
+        }
+      >
+        {milestones.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink/50">
+            {isOwner ? 'Break the project into milestones. Each one is paid when its work is verified and you approve it.' : 'No milestones yet.'}
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {milestones.map((milestone) => (
+              <MilestoneCard
+                key={milestone.id}
+                milestone={milestone}
+                relations={relations}
+                escrow={escrow.data ?? null}
+                onChanged={refreshAll}
+                onFund={() => setFundOpen(true)}
+              />
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      {fundOpen && <FundEscrowModal projectId={project.id} shortfallKobo={escrow.data?.shortfallKobo ?? 0} onClose={() => setFundOpen(false)} onDone={refreshAll} />}
+      {adding && <AddMilestoneModal projectId={project.id} onClose={() => setAdding(false)} onDone={refreshAll} />}
+      {picking && <PickPersonModal kind={picking} onClose={() => setPicking(null)} onPick={async (id) => {
+        const ok = await apiClient
+          .put(`/projects/${project.id}/${picking === 'pm' ? 'pm' : 'contractor'}`, picking === 'pm' ? { pmId: id } : { contractorId: id })
+          .then(() => true)
+          .catch((e) => (toast.error('Could not assign', errorMessage(e)), false))
+        if (ok) {
+          toast.success(picking === 'pm' ? 'Project manager assigned' : 'Contractor assigned')
+          setPicking(null)
+          refreshAll()
+        }
+      }} />}
+    </div>
+  )
+}
+
+function PersonRow({ label, person, action }: { label: string; person: Person | null; action?: ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">{label}</p>
+        <p className="mt-0.5 truncate text-sm font-semibold text-ink">{person ? person.fullName : 'Not assigned'}</p>
+        {person?.company && <p className="truncate text-xs text-ink/50">{person.company}</p>}
+      </div>
+      {action || null}
+    </div>
+  )
+}
+
+/* ---------------------------------------------------------------- modals */
+
+function PickPersonModal({ kind, onClose, onPick }: { kind: 'contractor' | 'pm'; onClose: () => void; onPick: (id: string) => Promise<void> }) {
+  const [query, setQuery] = useState('')
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const { data, error, loading } = useLoad(async () => {
+    if (kind === 'pm') {
+      const res = await apiClient.get<{ users: { id: string; fullName: string; email: string }[] }>('/admin/users', { params: { role: 'project_manager', q: query, limit: 25 } })
+      return res.users.map((u): DirectoryPerson => ({ id: u.id, fullName: u.fullName, company: u.email, role: 'project_manager', professionalType: null, verificationStatus: 'verified', trustScore: 0 }))
+    }
+    const res = await apiClient.get<{ people: DirectoryPerson[] }>('/directory', { params: { role: 'contractor', q: query, limit: 25 } })
+    return res.people
+  }, [kind, query])
+
+  return (
+    <Modal title={kind === 'pm' ? 'Assign a project manager' : 'Assign a contractor'} subtitle={kind === 'pm' ? 'Project managers verify the work before payment.' : 'Verified contractors with the highest trust scores are listed first.'} onClose={onClose}>
+      <FormField label="Search by name" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Start typing…" autoFocus />
+      <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">
+        {error && <p className="text-sm text-brick">{error}</p>}
+        {loading && !data && <Loading />}
+        {data && data.length === 0 && <p className="py-6 text-center text-sm text-ink/50">No one found.</p>}
+        {data?.map((person) => (
+          <button
+            key={person.id}
+            type="button"
+            disabled={busyId !== null}
+            onClick={async () => {
+              setBusyId(person.id)
+              await onPick(person.id)
+              setBusyId(null)
+            }}
+            className="flex w-full items-center justify-between gap-3 rounded-xl border border-line p-3 text-left transition hover:bg-paper disabled:opacity-60"
+          >
+            <span className="min-w-0">
+              <span className="flex items-center gap-1.5 text-sm font-semibold text-ink">
+                {person.fullName}
+                {person.verificationStatus === 'verified' && <BadgeCheck className="h-4 w-4 text-teal" aria-label="Verified" />}
+              </span>
+              <span className="block truncate text-xs text-ink/50">{person.company ?? person.country}</span>
+            </span>
+            {kind !== 'pm' && <span className="shrink-0 text-xs font-semibold text-ink/55">Trust {person.trustScore}</span>}
+          </button>
+        ))}
+      </div>
+    </Modal>
+  )
+}
+
+function AddMilestoneModal({ projectId, onClose, onDone }: { projectId: string; onClose: () => void; onDone: () => void }) {
+  const [title, setTitle] = useState('')
+  const [amount, setAmount] = useState('')
+  const [due, setDue] = useState('')
+  const [description, setDescription] = useState('')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+  const amountKobo = nairaToKobo(amount)
+  const titleError = title.trim().length >= 2 ? undefined : 'Name the milestone.'
+  const amountError = amountKobo > 0 ? undefined : 'Enter the amount to pay for this milestone.'
+
+  return (
+    <Modal title="Add a milestone" subtitle="Paid from escrow once the work is verified and you approve it." onClose={onClose}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setTouched(true)
+          if (titleError || amountError) return
+          const ok = await run(
+            () => apiClient.post(`/projects/${projectId}/milestones`, { title: title.trim(), amountKobo, dueDate: due || undefined, description: description.trim() || undefined }),
+            'Milestone added',
+          )
+          if (ok) {
+            onDone()
+            onClose()
+          }
+        }}
+      >
+        <FormField label="Milestone" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Foundation and slab" error={touched ? titleError : undefined} autoFocus />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField label="Amount (₦)" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="10,000,000" error={touched ? amountError : undefined} />
+          <FormField label="Due date (optional)" type="date" value={due} onChange={(e) => setDue(e.target.value)} />
+        </div>
+        <TextAreaField label="What is included (optional)" value={description} onChange={(e) => setDescription(e.target.value)} />
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            {busy ? 'Adding…' : 'Add milestone'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+function FundEscrowModal({ projectId, shortfallKobo, onClose, onDone }: { projectId: string; shortfallKobo: number; onClose: () => void; onDone: () => void }) {
+  const paths = usePaths()
+  const [amount, setAmount] = useState(shortfallKobo > 0 ? String(shortfallKobo / 100) : '')
+  const [problem, setProblem] = useState<string | null>(null)
+  const wallet = useLoad(() => apiClient.get<{ balanceKobo: number }>('/wallet').then((r) => r.balanceKobo), [])
+  const [busy, setBusy] = useState(false)
+  const amountKobo = nairaToKobo(amount)
+  // One key per opening of this window: a double click or a retry can never move the money twice.
+  const idempotencyKey = useRef(crypto.randomUUID())
+
+  return (
+    <Modal title="Fund escrow" subtitle="Moves money from your wallet into this project's escrow." onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setProblem(null)
+          if (!(amountKobo > 0)) return setProblem('Enter an amount.')
+          setBusy(true)
+          try {
+            await apiClient.post(`/projects/${projectId}/escrow/fund`, { amountKobo }, { headers: { 'Idempotency-Key': idempotencyKey.current } })
+            toast.success('Escrow funded', formatKobo(amountKobo))
+            onDone()
+            onClose()
+          } catch (error) {
+            setProblem(error instanceof ApiError && error.code === 'insufficient_funds' ? 'Your wallet does not have enough money. Add money to your wallet first.' : errorMessage(error))
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        <p className="rounded-xl bg-paper px-4 py-3 text-sm text-ink/70">
+          Wallet balance: <strong className="text-ink">{wallet.data !== null ? formatKobo(wallet.data) : '…'}</strong>{' '}
+          <Link to={paths.wallet} className="ml-1 font-semibold text-teal underline-offset-2 hover:underline" onClick={onClose}>
+            Add money
+          </Link>
+        </p>
+        <FormField label="Amount to put in escrow (₦)" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" error={problem ?? undefined} autoFocus />
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            Fund escrow
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+const FILE_ACCEPT: Record<string, string> = { photo: 'image/jpeg,image/png,image/webp', video: 'video/mp4,video/quicktime', document: 'application/pdf', note: '' }
+const MAX_FILE = 15 * 1024 * 1024
+
+function AddEvidenceModal({ milestoneId, onClose, onDone }: { milestoneId: string; onClose: () => void; onDone: () => void }) {
+  const [kind, setKind] = useState('photo')
+  const [title, setTitle] = useState('')
+  const [note, setNote] = useState('')
+  const [file, setFile] = useState<File | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+  const titleError = title.trim().length >= 2 ? undefined : 'Describe what this shows.'
+
+  return (
+    <Modal title="Add evidence" subtitle="Show the work that was done. The project manager checks it before the milestone can be paid." onClose={onClose}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setTouched(true)
+          setProblem(null)
+          if (titleError) return
+          if (file && file.size > MAX_FILE) return setProblem('That file is larger than 15 MB.')
+          if (kind !== 'note' && !file) return setProblem('Choose the file to upload, or pick "Note" for text only.')
+
+          const ok = await run(async () => {
+            const created = await apiClient.post<{ evidence: { id: string } }>(`/milestones/${milestoneId}/evidence`, {
+              kind,
+              title: title.trim(),
+              note: note.trim() || undefined,
+              fileName: file?.name,
+            })
+            if (file && kind !== 'note') await apiClient.putFile(`/evidence/${created.evidence.id}/file`, file)
+          }, 'Evidence added')
+          if (ok) {
+            onDone()
+            onClose()
+          }
+        }}
+      >
+        <SelectField
+          label="Type"
+          value={kind}
+          onChange={(e) => {
+            setKind(e.target.value)
+            setFile(null)
+          }}
+        >
+          <option value="photo">Photo</option>
+          <option value="video">Video</option>
+          <option value="document">Document (PDF)</option>
+          <option value="note">Note (text only)</option>
+        </SelectField>
+        <FormField label="What does this show?" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Slab poured and cured" error={touched ? titleError : undefined} autoFocus />
+        <TextAreaField label="Notes (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+        {kind !== 'note' && (
+          <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-line p-4 text-sm text-ink/60 transition hover:bg-paper">
+            <Upload className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 truncate">{file ? file.name : 'Choose a file (up to 15 MB)'}</span>
+            <input type="file" accept={FILE_ACCEPT[kind]} className="sr-only" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          </label>
+        )}
+        {problem && <p role="alert" className="text-sm text-brick">{problem}</p>}
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            {busy ? 'Uploading…' : 'Add evidence'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------- milestone + actions */
+
+function MilestoneCard({
+  milestone,
+  relations,
+  escrow,
+  onChanged,
+  onFund,
+}: {
+  milestone: Milestone
+  relations: string[]
+  escrow: Escrow | null
+  onChanged: () => void
+  onFund: () => void
+}) {
+  const isOwner = relations.includes('owner')
+  const isAdmin = relations.includes('admin')
+  const isContractor = relations.includes('contractor') || isAdmin
+  const isReviewer = relations.includes('pm') || isAdmin
+  const status = MILESTONE_STATUS[milestone.status]
+  const { busy, run } = useAction()
+  const [evidenceOpen, setEvidenceOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [reasonFor, setReasonFor] = useState<null | { evidenceId?: string }>(null)
+  const [fundHint, setFundHint] = useState<string | null>(null)
+
+  const showEvidence = milestone.status !== 'pending'
+  const evidence = useLoad(
+    () => (showEvidence ? apiClient.get<{ evidence: Evidence[] }>(`/milestones/${milestone.id}/evidence`).then((r) => r.evidence) : Promise.resolve([] as Evidence[])),
+    [milestone.id, milestone.status, showEvidence],
+  )
+  const items = evidence.data ?? []
+  const usable = items.filter((e) => e.status !== 'rejected')
+  const verified = items.filter((e) => e.status === 'verified')
+
+  const post = (path: string, body?: unknown, success?: string) =>
+    run(async () => {
+      await apiClient.post(path, body)
+      onChanged()
+      evidence.reload()
+    }, success)
+
+  const approve = async () => {
+    setFundHint(null)
+    try {
+      const res = await apiClient.post<{ release: { paidKobo: number } }>(`/milestones/${milestone.id}/approve`)
+      toast.success('Milestone approved and paid', `${formatKobo(res.release.paidKobo)} went to the contractor.`)
+      onChanged()
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'escrow_underfunded') {
+        const shortfall = (error.details as { shortfallKobo?: number } | undefined)?.shortfallKobo ?? 0
+        setFundHint(`The escrow is short by ${formatKobo(shortfall)}. Fund it, then approve again.`)
+      } else {
+        toast.error('Could not approve', errorMessage(error))
+      }
+    }
+  }
+
+  const openFile = async (item: Evidence) => {
+    try {
+      const blob = await apiClient.get<Blob>(`/evidence/${item.id}/file`, { responseType: 'blob' })
+      window.open(URL.createObjectURL(blob), '_blank', 'noopener')
+    } catch (error) {
+      toast.error('Could not open the file', errorMessage(error))
+    }
+  }
+
+  return (
+    <article className="rounded-xl border border-line p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">Milestone {milestone.position}</p>
+          <h3 className="text-sm font-semibold text-ink">{milestone.title}</h3>
+          {milestone.description && <p className="mt-0.5 text-xs text-ink/55">{milestone.description}</p>}
+        </div>
+        <div className="text-right">
+          <p className="text-sm font-semibold text-ink">{formatKobo(milestone.amountKobo)}</p>
+          <div className="mt-1">
+            <Badge tone={status.tone} dot>
+              {status.label}
+            </Badge>
+          </div>
+        </div>
+      </div>
+
+      {milestone.dueDate && <p className="mt-2 text-xs text-ink/45">Due {shortDate(milestone.dueDate)}</p>}
+      {milestone.status === 'rejected' && milestone.rejectedReason && (
+        <p className="mt-3 rounded-lg bg-brick/5 px-3 py-2 text-xs text-brick">
+          <strong>Sent back:</strong> {milestone.rejectedReason}
+        </p>
+      )}
+
+      {/* Evidence */}
+      {showEvidence && (
+        <div className="mt-3">
+          <button type="button" onClick={() => setEvidenceOpen((open) => !open)} aria-expanded={evidenceOpen} className="text-xs font-semibold text-ink/60 hover:text-ink">
+            {evidenceOpen ? 'Hide' : 'Show'} evidence ({items.length})
+          </button>
+          {evidenceOpen && (
+            <ul className="mt-2 space-y-2">
+              {items.length === 0 && <li className="text-xs text-ink/45">No evidence yet.</li>}
+              {items.map((item) => (
+                <li key={item.id} className="rounded-lg bg-paper px-3 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink">
+                      <FileText className="h-4 w-4 shrink-0 text-ink/40" />
+                      <span className="truncate">{item.title}</span>
+                    </span>
+                    <Badge tone={item.status === 'verified' ? 'teal' : item.status === 'rejected' ? 'brick' : 'amber'}>{item.status}</Badge>
+                  </div>
+                  {item.note && <p className="mt-1 text-xs text-ink/55">{item.note}</p>}
+                  {item.reviewNote && <p className="mt-1 text-xs text-brick">Reviewer: {item.reviewNote}</p>}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {item.fileUrl && (
+                      <Button size="sm" variant="secondary" onClick={() => openFile(item)}>
+                        View file
+                      </Button>
+                    )}
+                    {isReviewer && milestone.status === 'submitted' && item.status === 'submitted' && (
+                      <>
+                        <Button size="sm" icon={<CheckCircle2 className="h-3.5 w-3.5" />} disabled={busy} onClick={() => run(async () => { await apiClient.patch(`/evidence/${item.id}/review`, { status: 'verified' }); evidence.reload() }, 'Evidence verified')}>
+                          Verify
+                        </Button>
+                        <Button size="sm" variant="danger" disabled={busy} onClick={() => setReasonFor({ evidenceId: item.id })}>
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {fundHint && (
+        <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-brick/5 px-3 py-2 text-xs text-brick">
+          {fundHint}
+          <button type="button" onClick={onFund} className="font-semibold underline underline-offset-2">
+            Fund escrow
+          </button>
+        </p>
+      )}
+
+      {/* Actions for this person at this stage */}
+      <div className="mt-4 flex flex-wrap gap-2">
+        {isContractor && milestone.status === 'pending' && (
+          <Button size="sm" disabled={busy} onClick={() => post(`/milestones/${milestone.id}/start`, undefined, 'Work started')}>
+            Start work
+          </Button>
+        )}
+        {isContractor && (milestone.status === 'in_progress' || milestone.status === 'rejected') && (
+          <>
+            <Button size="sm" variant="secondary" icon={<Upload className="h-3.5 w-3.5" />} onClick={() => setAdding(true)}>
+              Add evidence
+            </Button>
+            <Button size="sm" disabled={busy || usable.length === 0} title={usable.length === 0 ? 'Add evidence first' : undefined} onClick={() => post(`/milestones/${milestone.id}/submit`, undefined, 'Submitted for verification')}>
+              Submit for verification
+            </Button>
+          </>
+        )}
+        {isReviewer && milestone.status === 'submitted' && (
+          <>
+            <Button size="sm" icon={<ShieldCheck className="h-3.5 w-3.5" />} disabled={busy || verified.length === 0} title={verified.length === 0 ? 'Verify at least one piece of evidence first' : undefined} onClick={() => post(`/milestones/${milestone.id}/verify`, undefined, 'Milestone verified. The client can now approve it.')}>
+              Verify milestone
+            </Button>
+            <Button size="sm" variant="danger" icon={<XCircle className="h-3.5 w-3.5" />} disabled={busy} onClick={() => setReasonFor({})}>
+              Send back
+            </Button>
+          </>
+        )}
+        {(isOwner || isAdmin) && milestone.status === 'under_review' && (
+          <>
+            <Button size="sm" icon={<ClipboardCheck className="h-3.5 w-3.5" />} disabled={busy} onClick={approve}>
+              Approve and pay {formatKobo(milestone.amountKobo)}
+            </Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => setReasonFor({})}>
+              Send back
+            </Button>
+          </>
+        )}
+      </div>
+      {(isOwner || isAdmin) && milestone.status === 'under_review' && escrow && escrow.balanceKobo < milestone.amountKobo && (
+        <p className="mt-2 text-xs text-ink/50">Escrow holds {formatKobo(escrow.balanceKobo)}, so this payment needs more funding first.</p>
+      )}
+
+      {adding && <AddEvidenceModal milestoneId={milestone.id} onClose={() => setAdding(false)} onDone={() => { onChanged(); evidence.reload() }} />}
+      {reasonFor && (
+        <ReasonModal
+          title={reasonFor.evidenceId ? 'Reject this evidence' : 'Send this milestone back'}
+          label={reasonFor.evidenceId ? 'Why is it rejected?' : 'What needs to change?'}
+          confirm={reasonFor.evidenceId ? 'Reject evidence' : 'Send back'}
+          onClose={() => setReasonFor(null)}
+          onSubmit={(reason) =>
+            run(async () => {
+              if (reasonFor.evidenceId) await apiClient.patch(`/evidence/${reasonFor.evidenceId}/review`, { status: 'rejected', note: reason })
+              else await apiClient.post(`/milestones/${milestone.id}/reject`, { reason })
+              onChanged()
+              evidence.reload()
+            }, reasonFor.evidenceId ? 'Evidence rejected' : 'Milestone sent back')
+          }
+        />
+      )}
+    </article>
+  )
+}
+
+/* =============================================================================
+ * WALLET
+ * ========================================================================== */
+
+export function LiveWalletPage() {
+  const wallet = useLoad(() => apiClient.get<{ balanceKobo: number; activity: Activity[] }>('/wallet', { params: { limit: 25 } }), [])
+  const payments = useLoad(() => apiClient.get<{ payments: Payment[] }>('/payments', { params: { limit: 10 } }).then((r) => r.payments), [])
+  const payouts = useLoad(() => apiClient.get<{ payouts: Payout[] }>('/payouts', { params: { limit: 10 } }).then((r) => r.payouts), [])
+  const { role } = useAuth()
+  const [topUp, setTopUp] = useState(false)
+  const [withdraw, setWithdraw] = useState(false)
+  const { busy, run } = useAction()
+  const canTopUp = role !== 'project_manager'
+
+  const refreshAll = () => {
+    wallet.reload()
+    payments.reload()
+    payouts.reload()
+  }
+
+  if (wallet.error && !wallet.data) return <LoadError message={wallet.error} onRetry={wallet.reload} />
+  if (!wallet.data) return <Loading />
+
+  const pending = (payments.data ?? []).filter((p) => p.status === 'pending')
+
+  return (
+    <div className="space-y-5">
+      <Panel>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-ink/40">Wallet balance</p>
+            <p className="mt-1 text-3xl font-semibold tracking-tight text-ink">{formatKobo(wallet.data.balanceKobo)}</p>
+            <p className="mt-1 text-xs text-ink/50">Money you can fund escrow with or withdraw.</p>
+          </div>
+          {canTopUp && (
+            <div className="flex flex-wrap gap-3">
+              <Button icon={<Plus className="h-4 w-4" />} onClick={() => setTopUp(true)}>
+                Add money
+              </Button>
+              <Button variant="secondary" icon={<Landmark className="h-4 w-4" />} onClick={() => setWithdraw(true)} disabled={wallet.data.balanceKobo <= 0}>
+                Withdraw
+              </Button>
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      {pending.length > 0 && (
+        <Panel title="Payments waiting to finish">
+          <ul className="space-y-3">
+            {pending.map((payment) => (
+              <li key={payment.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-paper px-4 py-3">
+                <span className="text-sm text-ink/70">
+                  Top-up of <strong className="text-ink">{formatKobo(payment.amountKobo)}</strong> is waiting for payment
+                </span>
+                {/* Test payments only: a real provider takes the person to its own payment page instead. */}
+                <span className="flex gap-2">
+                  <Button size="sm" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payments/${payment.id}/mock-complete`, { outcome: 'success' }); refreshAll() }, 'Payment received')}>
+                    Simulate payment
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payments/${payment.id}/mock-complete`, { outcome: 'failed' }); refreshAll() })}>
+                    Simulate failure
+                  </Button>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-ink/45">Online payments are in test mode, so you finish them here. No real money moves.</p>
+        </Panel>
+      )}
+
+      <Panel title="Activity">
+        {wallet.data.activity.length === 0 ? (
+          <p className="py-6 text-center text-sm text-ink/50">Nothing yet. Add money to get started.</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {wallet.data.activity.map((entry) => (
+              <li key={entry.id} className="flex items-center justify-between gap-3 py-3">
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-medium text-ink">{entry.description ?? entry.kind.replace(/_/g, ' ')}</span>
+                  <span className="text-xs text-ink/45">{shortDate(entry.createdAt)}</span>
+                </span>
+                <span className={`shrink-0 text-sm font-semibold ${entry.amountKobo >= 0 ? 'text-teal' : 'text-ink'}`}>
+                  {entry.amountKobo >= 0 ? '+' : '−'}
+                  {formatKobo(Math.abs(entry.amountKobo))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+
+      {(payouts.data ?? []).length > 0 && (
+        <Panel title="Withdrawals">
+          <ul className="divide-y divide-line">
+            {payouts.data!.map((payout) => (
+              <li key={payout.id} className="flex items-center justify-between gap-3 py-3">
+                <span className="text-sm text-ink/70">
+                  {formatKobo(payout.amountKobo)} to {payout.bankName} ****{payout.accountLast4}
+                  <span className="block text-xs text-ink/45">{shortDate(payout.createdAt)}</span>
+                </span>
+                <Badge tone={payout.status === 'paid' ? 'teal' : payout.status === 'failed' ? 'brick' : 'amber'}>{payout.status}</Badge>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+
+      {topUp && <TopUpModal onClose={() => setTopUp(false)} onDone={refreshAll} />}
+      {withdraw && <WithdrawModal balanceKobo={wallet.data.balanceKobo} onClose={() => setWithdraw(false)} onDone={refreshAll} />}
+    </div>
+  )
+}
+
+function TopUpModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [amount, setAmount] = useState('')
+  const [problem, setProblem] = useState<string | null>(null)
+  const { busy, run } = useAction()
+  const kobo = nairaToKobo(amount)
+
+  return (
+    <Modal title="Add money" subtitle="The smallest top-up is ₦100." onClose={onClose}>
+      <form
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setProblem(null)
+          if (kobo < 10_000) return setProblem('The smallest top-up is ₦100.')
+          const ok = await run(async () => {
+            const res = await apiClient.post<{ checkoutUrl: string }>('/wallet/fund', { amountKobo: kobo })
+            // A real provider gives a full web address to pay at. Test mode gives a local marker we handle on this page.
+            if (/^https?:\/\//.test(res.checkoutUrl)) window.location.href = res.checkoutUrl
+          })
+          if (ok) {
+            toast.info('Payment started', 'Finish it in "Payments waiting to finish".')
+            onDone()
+            onClose()
+          }
+        }}
+      >
+        <FormField label="Amount (₦)" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="500,000" error={problem ?? undefined} autoFocus />
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            Continue
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+function WithdrawModal({ balanceKobo, onClose, onDone }: { balanceKobo: number; onClose: () => void; onDone: () => void }) {
+  const [amount, setAmount] = useState('')
+  const [bank, setBank] = useState('')
+  const [number, setNumber] = useState('')
+  const [holder, setHolder] = useState('')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+  const kobo = nairaToKobo(amount)
+
+  const errors = {
+    amount: kobo >= 10_000 ? (kobo > balanceKobo ? `You can withdraw up to ${formatKobo(balanceKobo)}.` : undefined) : 'The smallest withdrawal is ₦100.',
+    bank: bank.trim().length >= 2 ? undefined : 'Enter the bank name.',
+    number: /^\d{10}$/.test(number.trim()) ? undefined : 'A Nigerian account number has 10 digits.',
+    holder: holder.trim().length >= 2 ? undefined : 'Enter the name on the account.',
+  }
+
+  return (
+    <Modal title="Withdraw to your bank" subtitle={`Available: ${formatKobo(balanceKobo)}`} onClose={onClose}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setTouched(true)
+          if (Object.values(errors).some(Boolean)) return
+          const ok = await run(() => apiClient.post('/wallet/withdraw', { amountKobo: kobo, bankName: bank.trim(), accountNumber: number.trim(), accountName: holder.trim() }), 'Withdrawal requested')
+          if (ok) {
+            onDone()
+            onClose()
+          }
+        }}
+      >
+        <FormField label="Amount (₦)" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" error={touched ? errors.amount : undefined} autoFocus />
+        <FormField label="Bank" value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. GTBank" error={touched ? errors.bank : undefined} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField label="Account number" value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" maxLength={10} error={touched ? errors.number : undefined} />
+          <FormField label="Account name" value={holder} onChange={(e) => setHolder(e.target.value)} error={touched ? errors.holder : undefined} />
+        </div>
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            Request withdrawal
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/* =============================================================================
+ * ADMIN: THE BOOKS
+ * ========================================================================== */
+
+export function LiveLedgerPage() {
+  const summary = useLoad(
+    () => apiClient.get<{ ok: boolean; checks: { unbalancedEntries: number; balanceMismatches: number; totalOfAllAccountsKobo: number }; accounts: { kind: string; accounts: number; totalKobo: number }[] }>('/admin/ledger/summary'),
+    [],
+  )
+  const entries = useLoad(
+    () => apiClient.get<{ entries: { id: string; kind: string; description: string | null; createdAt: string; postings: { amountKobo: number; accountKind: string }[] }[] }>('/admin/ledger/entries', { params: { limit: 15 } }).then((r) => r.entries),
+    [],
+  )
+  const payouts = useLoad(() => apiClient.get<{ payouts: Payout[] }>('/payouts', { params: { limit: 25 } }).then((r) => r.payouts), [])
+  const { busy, run } = useAction()
+
+  if (summary.error && !summary.data) return <LoadError message={summary.error} onRetry={summary.reload} />
+  if (!summary.data) return <Loading />
+  const { ok, checks, accounts } = summary.data
+  const pending = (payouts.data ?? []).filter((p) => p.status === 'pending')
+
+  return (
+    <div className="space-y-5">
+      <Panel>
+        <div className="flex items-center gap-3">
+          {ok ? <CheckCircle2 className="h-6 w-6 text-teal" /> : <XCircle className="h-6 w-6 text-brick" />}
+          <div>
+            <h2 className="text-base font-semibold text-ink">{ok ? 'The books balance' : 'The books do not balance. Investigate now.'}</h2>
+            <p className="text-xs text-ink/50">Every movement of money must add up to exactly zero, and every stored balance must match its records.</p>
+          </div>
+        </div>
+        <dl className="mt-4 grid gap-3 sm:grid-cols-3">
+          <Stat label="Unbalanced entries" value={String(checks.unbalancedEntries)} tone={checks.unbalancedEntries ? 'brick' : 'teal'} />
+          <Stat label="Balance mismatches" value={String(checks.balanceMismatches)} tone={checks.balanceMismatches ? 'brick' : 'teal'} />
+          <Stat label="Total of all accounts" value={formatKobo(checks.totalOfAllAccountsKobo)} tone={checks.totalOfAllAccountsKobo ? 'brick' : 'teal'} />
+        </dl>
+        <Button size="sm" variant="secondary" className="mt-4" onClick={() => { summary.reload(); entries.reload(); payouts.reload() }}>
+          Check again
+        </Button>
+      </Panel>
+
+      <Panel title="Where the money is">
+        <dl className="grid gap-3 sm:grid-cols-3">
+          {accounts.map((account) => (
+            <Stat key={account.kind} label={`${account.kind.replace(/_/g, ' ')} (${account.accounts})`} value={formatKobo(account.totalKobo)} />
+          ))}
+        </dl>
+      </Panel>
+
+      <Panel title={`Withdrawals waiting (${pending.length})`}>
+        {pending.length === 0 ? (
+          <p className="py-4 text-center text-sm text-ink/50">No withdrawals are waiting.</p>
+        ) : (
+          <ul className="space-y-3">
+            {pending.map((payout) => (
+              <li key={payout.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-paper px-4 py-3">
+                <span className="text-sm text-ink/70">
+                  <strong className="text-ink">{formatKobo(payout.amountKobo)}</strong> to {payout.accountName}, {payout.bankName} ****{payout.accountLast4}
+                </span>
+                <span className="flex gap-2">
+                  <Button size="sm" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payouts/${payout.id}/mock-complete`, { outcome: 'success' }); payouts.reload(); summary.reload() }, 'Marked as paid')}>
+                    Mark paid
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payouts/${payout.id}/mock-complete`, { outcome: 'failed' }); payouts.reload(); summary.reload() }, 'Marked as failed. The money went back to the wallet.')}>
+                    Mark failed
+                  </Button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+
+      <Panel title="Recent money movements">
+        {(entries.data ?? []).length === 0 ? (
+          <p className="py-4 text-center text-sm text-ink/50">No money has moved yet.</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {entries.data!.map((entry) => (
+              <li key={entry.id} className="py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm font-medium text-ink">{entry.description ?? entry.kind.replace(/_/g, ' ')}</span>
+                  <span className="text-xs text-ink/45">{shortDate(entry.createdAt)}</span>
+                </div>
+                <p className="mt-1 text-xs text-ink/50">
+                  {entry.postings.map((p) => `${p.accountKind.replace(/_/g, ' ')} ${p.amountKobo >= 0 ? '+' : '−'}${formatKobo(Math.abs(p.amountKobo))}`).join('  ·  ')}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  )
+}
+
+// Kept so the file's icon imports stay meaningful if sections are reordered.
+export const LIVE_ICONS = { Wallet }

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 
 import { useAuth } from '@/context/AuthContext'
+import { ApiError, errorMessage } from '@/lib/api'
 import { useToast } from '@/context/ToastContext'
 import type { ProfessionalType, UserRole } from '@/types'
 
@@ -483,7 +484,7 @@ function StepProgress({ step }: { step: Step }) {
 ───────────────────────────────────────────── */
 
 export function Register() {
-  const { login } = useAuth()
+  const { login, register, isLive } = useAuth()
   const { showToast } = useToast()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -616,6 +617,55 @@ export function Register() {
       role,
       joinProfessionalType,
     )
+
+    /* LIVE MODE: create the account with the real API. */
+    if (isLive) {
+      // Project managers and admins are added by the Build OS team, never self-registered.
+      if (userRole === 'project_manager' || userRole === 'admin') {
+        setIsSubmitting(false)
+        showToast({
+          tone: 'info',
+          title: 'This account type is by invitation',
+          description: 'Project manager accounts are created by the Build OS team. Contact support to be added.',
+        })
+        return
+      }
+
+      register({
+        email: form.email.trim().toLowerCase(),
+        password: form.password,
+        fullName: form.fullName.trim(),
+        role: userRole,
+        professionalType,
+        phone: form.phone.replace(/[^\d+]/g, ''),
+        country: form.country.trim() || undefined,
+      })
+        .then((account) => {
+          showToast({
+            tone: 'success',
+            title: 'Account created',
+            description: `Welcome to Build OS, ${form.fullName.split(' ')[0] || 'there'}.`,
+          })
+          navigate(roleHomePath[account.role])
+        })
+        .catch((error: unknown) => {
+          setIsSubmitting(false)
+          const fieldErrors = error instanceof ApiError ? error.fieldErrors : {}
+          const known = ['fullName', 'country', 'email', 'phone', 'password'] as const
+          const mapped: FormErrors = {}
+          for (const key of known) if (fieldErrors[key]) mapped[key] = fieldErrors[key]
+          if (error instanceof ApiError && error.code === 'email_taken') mapped.email = 'An account with this email already exists.'
+
+          if (Object.keys(mapped).length > 0) {
+            setErrors(mapped)
+            // Details and email live on the first step; send the person back to fix them.
+            if (mapped.fullName || mapped.country || mapped.email || mapped.phone) goToStep(0)
+          } else {
+            showToast({ tone: 'error', title: 'Could not create your account', description: errorMessage(error) })
+          }
+        })
+      return
+    }
 
     /*
      * DEMO FLOW

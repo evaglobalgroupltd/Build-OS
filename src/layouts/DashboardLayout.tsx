@@ -1,3 +1,4 @@
+import { helpForTitle, type HelpKey } from '@/config/helpText'
 import {
   useCallback,
   useLayoutEffect,
@@ -12,6 +13,8 @@ import { Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 interface DashboardLayoutProps {
   title: string
+  /** Overrides the side note matched from the title (see config/helpText.ts). */
+  help?: HelpKey
   /** Page-level controls shown in the topbar, before the account menu. */
   actions?: ReactNode
   /** Shows the topbar search trigger and binds Cmd/Ctrl + K. Omit to hide search. */
@@ -21,6 +24,7 @@ interface DashboardLayoutProps {
 
 export function DashboardLayout({
   title,
+  help,
   actions,
   onSearchClick,
   children,
@@ -81,6 +85,7 @@ export function DashboardLayout({
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar
           title={title}
+          help={help ?? helpForTitle(title)}
           actions={actions}
           onSearchClick={onSearchClick}
           onMenuClick={openMobileNav}

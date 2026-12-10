@@ -27,9 +27,11 @@ import {
   UserCircle,
 } from 'lucide-react'
 
+import { InfoTip } from '@/components/ui/InfoTip'
 import { useAppRoutes } from '@/config/appRoutes'
 import { roleLabels } from '@/config/navigation'
 import { useAuth } from '@/context/AuthContext'
+import { ApiError, authApi, errorMessage } from '@/lib/api'
 import type { VerificationStatus } from '@/types'
 
 const inputClass =
@@ -154,6 +156,8 @@ function DetailsForm() {
   const [company, setCompany] = useState(user.company ?? '')
   const [saved, setSaved] = useState(false)
   const [touched, setTouched] = useState(false)
+  const [serverError, setServerError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
 
   const showsCompany = role !== 'client' && role !== 'diaspora_client'
   const nameError = fullName.trim().length < 2 ? 'Enter your full name.' : undefined
@@ -165,22 +169,31 @@ function DetailsForm() {
     country !== user.country ||
     company !== (user.company ?? '')
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
     setTouched(true)
+    setServerError(null)
     if (nameError || phoneError) return
-    updateProfile({
-      fullName: fullName.trim(),
-      phone: phone.trim() || undefined,
-      country: country.trim(),
-      company: company.trim() || undefined,
-    })
-    setSaved(true)
+    setSaving(true)
+    try {
+      await updateProfile({
+        fullName: fullName.trim(),
+        phone: phone.trim() || undefined,
+        country: country.trim(),
+        company: company.trim() || undefined,
+      })
+      setSaved(true)
+    } catch (error) {
+      setServerError(error instanceof ApiError && Object.values(error.fieldErrors)[0] ? Object.values(error.fieldErrors)[0]! : errorMessage(error))
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
     <form onSubmit={submit} noValidate>
       {saved && !dirty && <Banner tone="success">Your details have been saved.</Banner>}
+      {serverError && <Banner tone="error">{serverError}</Banner>}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Full name" error={touched ? nameError : undefined}>
@@ -254,10 +267,10 @@ function DetailsForm() {
         )}
         <button
           type="submit"
-          disabled={!dirty}
+          disabled={!dirty || saving}
           className="rounded-xl bg-[#0B1220] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#1c2740] disabled:cursor-not-allowed disabled:opacity-40"
         >
-          Save changes
+          {saving ? 'Saving…' : 'Save changes'}
         </button>
       </div>
     </form>
@@ -274,6 +287,9 @@ function PasswordForm() {
   const [confirm, setConfirm] = useState('')
   const [result, setResult] = useState<'idle' | 'done'>('idle')
   const [touched, setTouched] = useState(false)
+  const { isLive } = useAuth()
+  const [serverErrors, setServerErrors] = useState<{ current?: string; next?: string; general?: string }>({})
+  const [busy, setBusy] = useState(false)
 
   const errors = {
     current: current ? undefined : 'Enter your current password.',
@@ -288,8 +304,7 @@ function PasswordForm() {
     confirm: confirm === next ? undefined : 'Passwords do not match.',
   }
 
-  // Replace with an API call when the backend exists.
-  const submitPassword = () => {
+  const finish = () => {
     setResult('done')
     setCurrent('')
     setNext('')
@@ -297,21 +312,37 @@ function PasswordForm() {
     setTouched(false)
   }
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
     setTouched(true)
+    setServerErrors({})
     if (errors.current || errors.next || errors.confirm) return
-    submitPassword()
+
+    if (!isLive) return finish() // demo mode: nothing to save
+
+    setBusy(true)
+    try {
+      await authApi.changePassword(current, next)
+      finish()
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'wrong_password') setServerErrors({ current: error.message })
+      else if (error instanceof ApiError && error.code === 'password_unchanged') setServerErrors({ next: error.message })
+      else if (error instanceof ApiError && error.fieldErrors.newPassword) setServerErrors({ next: error.fieldErrors.newPassword })
+      else setServerErrors({ general: errorMessage(error) })
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
     <form onSubmit={submit} noValidate className="max-w-md space-y-4">
       {result === 'done' && <Banner tone="success">Password updated.</Banner>}
+      {serverErrors.general && <Banner tone="error">{serverErrors.general}</Banner>}
 
-      <Field label="Current password" error={touched ? errors.current : undefined}>
+      <Field label="Current password" error={serverErrors.current ?? (touched ? errors.current : undefined)}>
         <input type="password" autoComplete="current-password" className={inputClass} value={current} onChange={(e) => setCurrent(e.target.value)} />
       </Field>
-      <Field label="New password" error={touched ? errors.next : undefined} hint="At least 8 characters, with letters and numbers.">
+      <Field label="New password" error={serverErrors.next ?? (touched ? errors.next : undefined)} hint="At least 8 characters, with letters and numbers.">
         <input type="password" autoComplete="new-password" className={inputClass} value={next} onChange={(e) => setNext(e.target.value)} />
       </Field>
       <Field label="Confirm new password" error={touched ? errors.confirm : undefined}>
@@ -322,7 +353,7 @@ function PasswordForm() {
         type="submit"
         className="rounded-xl border border-slate-200 px-5 py-2.5 text-sm font-bold text-slate-800 transition hover:bg-slate-50"
       >
-        Update password
+        {busy ? 'Updating…' : 'Update password'}
       </button>
     </form>
   )
@@ -389,7 +420,10 @@ export function ProfilePage() {
         <div className="grid gap-5 sm:grid-cols-2">
           <div>
             <div className="flex items-end justify-between">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Trust score</p>
+              <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Trust score
+                <InfoTip id="trustScore" />
+              </p>
               <p className="text-sm font-bold text-slate-900">
                 {user.trustScore}
                 <span className="font-medium text-slate-400"> / 100 · {trust.label}</span>
@@ -459,8 +493,9 @@ export function ProfilePage() {
 
 /** Legacy `/profile` link: send the signed-in user to their own profile. */
 export function ProfileRedirect() {
-  const { isAuthenticated } = useAuth()
+  const { isAuthenticated, isLoading } = useAuth()
   const app = useAppRoutes()
+  if (isLoading) return null
   if (!isAuthenticated) return <Navigate to="/login" replace />
   return <Navigate to={app.to('profile')} replace />
 }
