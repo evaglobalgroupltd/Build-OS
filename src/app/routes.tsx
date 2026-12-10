@@ -18,6 +18,7 @@ import { Login } from '@/pages/auth/Login'
 import { Join } from '@/pages/auth/Join'
 import { Register } from '@/pages/auth/Register'
 import { ProjectQuestionnaire } from '@/components/ProjectQuestionnaire'
+import { PaymentReturn } from '@/pages/live/LiveWorkspace'
 
 /* -------------------------------------------------------------------------- */
 /* Client: the whole /app/client/* tree lives in clientHubs.tsx               */
@@ -93,6 +94,9 @@ export function AppRoutes() {
           {/* ======================== ONBOARDING / PROJECT STUDIO =================== */}
           {/* Canonical Project Studio route (CLIENT_ROUTES.studio = '/onboarding'). */}
           <Route path="/onboarding" element={<ProjectQuestionnaire />} />
+
+          {/* Where Paystack sends people after paying: confirms the payment, then shows the wallet. */}
+          <Route path="/payment-return" element={<PaymentReturn />} />
 
           {/* ================================ CLIENT ================================ */}
           {/* Overview, projects, decisions, escrow, procurement, reports, disputes,

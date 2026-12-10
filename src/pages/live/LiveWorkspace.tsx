@@ -16,7 +16,7 @@
  * ========================================================================== */
 
 import { useEffect, useRef, useState, type DependencyList, type FormEvent, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowRight,
   BadgeCheck,
@@ -39,6 +39,7 @@ import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Modal } from '@/components/ui/Modal'
 import { FormField, SelectField, TextAreaField } from '@/components/forms/FormField'
+import { roleHomePath } from '@/config/roleUi'
 import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/context/ToastContext'
 import { ApiError, apiClient, errorMessage, formatKobo, nairaToKobo } from '@/lib/api'
@@ -121,6 +122,8 @@ interface Activity {
 
 interface Payment {
   id: string
+  /** Who takes the payment: "paystack" for real money, "mock" for test mode. */
+  provider?: string
   reference: string
   amountKobo: number
   status: 'pending' | 'succeeded' | 'failed'
@@ -1090,19 +1093,30 @@ export function LiveWalletPage() {
                 <span className="text-sm text-ink/70">
                   Top-up of <strong className="text-ink">{formatKobo(payment.amountKobo)}</strong> is waiting for payment
                 </span>
-                {/* Test payments only: a real provider takes the person to its own payment page instead. */}
-                <span className="flex gap-2">
-                  <Button size="sm" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payments/${payment.id}/mock-complete`, { outcome: 'success' }); refreshAll() }, 'Payment received')}>
-                    Simulate payment
+                {payment.provider === 'mock' || payment.provider === undefined ? (
+                  /* Test mode: nobody pays anywhere, so the person finishes the payment here. */
+                  <span className="flex gap-2">
+                    <Button size="sm" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payments/${payment.id}/mock-complete`, { outcome: 'success' }); refreshAll() }, 'Payment received')}>
+                      Simulate payment
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payments/${payment.id}/mock-complete`, { outcome: 'failed' }); refreshAll() })}>
+                      Simulate failure
+                    </Button>
+                  </span>
+                ) : (
+                  /* Real payment: the server asks the provider what happened, so this is safe to press at any time. */
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payments/${payment.id}/verify`); refreshAll() })}>
+                    Check payment status
                   </Button>
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payments/${payment.id}/mock-complete`, { outcome: 'failed' }); refreshAll() })}>
-                    Simulate failure
-                  </Button>
-                </span>
+                )}
               </li>
             ))}
           </ul>
-          <p className="mt-3 text-xs text-ink/45">Online payments are in test mode, so you finish them here. No real money moves.</p>
+          <p className="mt-3 text-xs text-ink/45">
+            {pending.some((p) => p.provider === 'mock' || p.provider === undefined)
+              ? 'Online payments are in test mode, so you finish them here. No real money moves.'
+              : 'Already paid? It can take a minute to show up. Press "Check payment status" to refresh it.'}
+          </p>
         </Panel>
       )}
 
@@ -1149,6 +1163,55 @@ export function LiveWalletPage() {
   )
 }
 
+/**
+ * Where the payment provider sends the customer after paying (set PAYSTACK_CALLBACK_URL to <site>/payment-return).
+ * The address carries our payment reference; we ask the server to confirm it with the provider, then show the wallet.
+ */
+export function PaymentReturn() {
+  const [params] = useSearchParams()
+  const navigate = useNavigate()
+  const { role } = useAuth()
+  const [problem, setProblem] = useState<string | null>(null)
+  const started = useRef(false)
+
+  const home = roleHomePath[role] ?? '/app/client'
+  const earner = role === 'contractor' || role === 'professional' || role === 'market_place'
+  const walletPath = role === 'admin' || role === 'project_manager' ? home : earner ? `${home}/payments` : `${home}/escrow`
+
+  useEffect(() => {
+    if (started.current) return // development mode runs effects twice; confirm only once
+    started.current = true
+    const reference = params.get('reference') ?? params.get('trxref') ?? ''
+    if (!reference.startsWith('bos-')) {
+      navigate(walletPath, { replace: true })
+      return
+    }
+    apiClient
+      .post<{ payment: Payment }>(`/payments/${encodeURIComponent(reference.slice('bos-'.length))}/verify`)
+      .then(({ payment }) => {
+        if (payment.status === 'succeeded') toast.success('Payment received', 'Your wallet has been topped up.')
+        else if (payment.status === 'failed') toast.error('Payment did not go through', 'Nothing was added to your wallet.')
+        else toast.info('Payment still processing', 'It will show in your wallet as soon as your bank confirms it.')
+        navigate(walletPath, { replace: true })
+      })
+      .catch((error) => setProblem(errorMessage(error)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  if (problem) {
+    return (
+      <div className="mx-auto max-w-md p-8 text-center">
+        <p className="text-sm text-ink/70">We could not confirm your payment just now: {problem}</p>
+        <p className="mt-2 text-xs text-ink/50">If you were charged, your wallet will update automatically within a few minutes.</p>
+        <Link to={walletPath} className="mt-4 inline-block text-sm font-semibold text-teal underline-offset-2 hover:underline">
+          Go to my wallet
+        </Link>
+      </div>
+    )
+  }
+  return <Loading what="Confirming your payment…" />
+}
+
 function TopUpModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [amount, setAmount] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
@@ -1163,12 +1226,16 @@ function TopUpModal({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           event.preventDefault()
           setProblem(null)
           if (kobo < 10_000) return setProblem('The smallest top-up is ₦100.')
+          let redirecting = false
           const ok = await run(async () => {
             const res = await apiClient.post<{ checkoutUrl: string }>('/wallet/fund', { amountKobo: kobo })
             // A real provider gives a full web address to pay at. Test mode gives a local marker we handle on this page.
-            if (/^https?:\/\//.test(res.checkoutUrl)) window.location.href = res.checkoutUrl
+            if (/^https?:\/\//.test(res.checkoutUrl)) {
+              redirecting = true
+              window.location.href = res.checkoutUrl
+            }
           })
-          if (ok) {
+          if (ok && !redirecting) {
             toast.info('Payment started', 'Finish it in "Payments waiting to finish".')
             onDone()
             onClose()

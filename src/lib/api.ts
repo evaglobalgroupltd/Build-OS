@@ -264,6 +264,16 @@ export const authApi = {
     session.setTokens(data)
   },
 
+  /** Asks for a reset link by email. The answer is the same whether or not the email has an account. */
+  async forgotPassword(email: string): Promise<void> {
+    await request('POST', '/auth/forgot-password', { body: { email }, noRefresh: true })
+  },
+
+  /** Sets a new password using the token from the emailed link. Does not sign anyone in. */
+  async resetPassword(token: string, password: string): Promise<void> {
+    await request('POST', '/auth/reset-password', { body: { token, password }, noRefresh: true })
+  },
+
   async updateProfile(patch: Record<string, unknown>): Promise<ApiUser> {
     return (await request<{ user: ApiUser }>('PATCH', '/me', { body: patch })).user
   },
