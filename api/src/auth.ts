@@ -27,6 +27,7 @@ import type { MiddlewareHandler } from 'hono'
 import { sign, verify } from 'hono/jwt'
 import { z } from 'zod'
 
+import { sendEmail } from './email'
 import {
   ApiError,
   DUMMY_HASH_PROMISE,
@@ -206,6 +207,12 @@ const profileSchema = z
   .partial()
   .refine((value) => Object.keys(value).length > 0, 'Send at least one field to change.')
 
+const forgotPasswordSchema = z.object({ email: fields.email })
+const resetPasswordSchema = z.object({ token: z.string().min(20).max(200), password: fields.password })
+
+const RESET_TTL_MS = 30 * 60 * 1000
+const RESET_MAX_PER_HOUR = 3
+
 const passwordChangeSchema = z.object({ currentPassword: z.string().min(1).max(128), newPassword: fields.password })
 
 /* ---------------------------------------------------------------- routes */
@@ -348,6 +355,98 @@ auth.patch('/me', requireAuth, async (c) => {
     auditStmt(c, user.id, 'user.update_profile', 'user', user.id, { fields: entries.map(([key]) => key) }),
   ])
   return c.json({ user: userPayload((await loadUser(c, user.id))!) })
+})
+
+/**
+ * Step 1 of "I forgot my password". The answer is always the same, whether or not the email has an account,
+ * so this cannot be used to find out who is registered.
+ */
+auth.post('/auth/forgot-password', async (c) => {
+  const { email } = parse(forgotPasswordSchema, await jsonBody(c))
+  const reply = { ok: true, message: 'If an account exists for that email, a reset link is on its way.' }
+
+  const user = await first<{ id: string; email: string; full_name: string; status: string }>(
+    c.env.DB.prepare('SELECT id, email, full_name, status FROM users WHERE email = ?').bind(email),
+  )
+  if (!user || user.status !== 'active') return c.json(reply)
+
+  // At most three links an hour per account, so nobody can flood an inbox. Extra requests are quietly ignored.
+  const recent = await first<{ n: number }>(
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND created_at > ?').bind(user.id, new Date(Date.now() - 60 * 60 * 1000).toISOString()),
+  )
+  if ((recent?.n ?? 0) >= RESET_MAX_PER_HOUR) return c.json(reply)
+
+  const token = randomToken()
+  await c.env.DB.batch([
+    // Only the newest link works.
+    c.env.DB.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').bind(now(), user.id),
+    c.env.DB.prepare('INSERT INTO password_resets (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)').bind(
+      newId(),
+      user.id,
+      await sha256Hex(token),
+      new Date(Date.now() + RESET_TTL_MS).toISOString(),
+    ),
+    auditStmt(c, user.id, 'auth.forgot_password', 'user', user.id),
+  ])
+
+  if (!c.env.APP_URL) {
+    console.error('APP_URL is not set, so the password reset link cannot be built.')
+    return c.json(reply)
+  }
+  const link = `${c.env.APP_URL.replace(/\/+$/, '')}/reset-password?token=${token}`
+  // Sent after the reply goes out, so the response takes the same time for every email address.
+  c.executionCtx.waitUntil(
+    sendEmail(c.env, {
+      to: user.email,
+      subject: 'Reset your Build OS password',
+      text: [
+        `Hello ${user.full_name},`,
+        '',
+        'We received a request to reset your Build OS password. Open this link to choose a new one:',
+        link,
+        '',
+        'The link works once and expires in 30 minutes. If you did not ask for this, ignore this email: your password has not changed.',
+      ].join('\n'),
+    }),
+  )
+  return c.json(reply)
+})
+
+/** Step 2: the link from the email. One use only; signs the account out everywhere. */
+auth.post('/auth/reset-password', async (c) => {
+  const body = parse(resetPasswordSchema, await jsonBody(c))
+  const invalid = () => new ApiError(400, 'invalid_reset_token', 'This reset link is invalid or has expired. Please request a new one.')
+
+  const row = await first<{ id: string; user_id: string; email: string; full_name: string }>(
+    c.env.DB.prepare(
+      `SELECT r.id, r.user_id, u.email, u.full_name FROM password_resets r JOIN users u ON u.id = r.user_id
+        WHERE r.token_hash = ? AND r.used_at IS NULL AND r.expires_at > ? AND u.status = 'active'`,
+    ).bind(await sha256Hex(body.token), now()),
+  )
+  if (!row) throw invalid()
+
+  // Each statement runs only if the one before it changed a row, so a link used twice at once works exactly once.
+  const results = await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE password_resets SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(now(), row.id),
+    c.env.DB.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ? AND changes() > 0').bind(
+      await hashPassword(body.password),
+      now(),
+      row.user_id,
+    ),
+    auditStmt(c, row.user_id, 'auth.reset_password', 'user', row.user_id, undefined, true),
+    c.env.DB.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND changes() > 0').bind(now(), row.user_id),
+    c.env.DB.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').bind(now(), row.user_id),
+  ])
+  if (results[1]!.meta.changes !== 1) throw invalid()
+
+  c.executionCtx.waitUntil(
+    sendEmail(c.env, {
+      to: row.email,
+      subject: 'Your Build OS password was changed',
+      text: `Hello ${row.full_name},\n\nYour Build OS password was just changed and you were signed out of all devices. If this was not you, reset your password again straight away and contact support.`,
+    }),
+  )
+  return c.json({ ok: true, message: 'Your password has been changed. You can now log in.' })
 })
 
 auth.post('/me/password', requireAuth, async (c) => {

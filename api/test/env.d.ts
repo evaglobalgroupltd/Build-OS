@@ -8,6 +8,9 @@ declare namespace Cloudflare {
     PLATFORM_FEE_BPS: string
     PAYMENT_PROVIDER: string
     PAYMENT_WEBHOOK_SECRET: string
+    RESEND_API_KEY?: string
+    EMAIL_FROM?: string
+    APP_URL?: string
     PAYSTACK_SECRET_KEY?: string
     PAYSTACK_CALLBACK_URL?: string
     WITHDRAW_REQUIRE_VERIFIED?: string

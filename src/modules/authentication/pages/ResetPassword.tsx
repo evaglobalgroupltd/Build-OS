@@ -5,6 +5,7 @@ import { useToast } from '@/context/ToastContext'
 import { Button } from '@/components/ui/Button'
 import { FormField } from '@/components/forms/FormField'
 import { AuthLayout } from '@/layouts/AuthLayout'
+import { authApi, errorMessage, isLive } from '@/lib/api'
 
 /**
  * Reset Password — Authentication module
@@ -57,17 +58,32 @@ export function ResetPassword() {
   function validate() {
     const next: FormErrors = {}
     if (form.password.length < 8) next.password = 'Password must be at least 8 characters.'
+    else if (!/[A-Za-z]/.test(form.password) || !/[0-9]/.test(form.password)) next.password = 'Include letters and numbers.'
     if (form.confirmPassword !== form.password) next.confirmPassword = "Passwords don't match."
     setErrors(next)
     return Object.keys(next).length === 0
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!validate()) return
 
     setIsSubmitting(true)
-    // Demo-only: real implementation calls authService.resetPassword(token, password) (Sec. 32.1)
+    if (isLive) {
+      try {
+        await authApi.resetPassword(token!, form.password)
+      } catch (err) {
+        // A used or expired link and a too-weak password both come back here with a clear message.
+        setIsSubmitting(false)
+        setErrors({ password: errorMessage(err) })
+        return
+      }
+      setIsSubmitting(false)
+      setIsDone(true)
+      showToast({ tone: 'success', title: 'Password updated', description: 'You can now log in with your new password.' })
+      return
+    }
+    // Demo mode (no API address configured): pretend, so the screen can still be explored.
     window.setTimeout(() => {
       setIsSubmitting(false)
       setIsDone(true)

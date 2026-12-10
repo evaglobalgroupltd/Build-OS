@@ -47,6 +47,12 @@ export interface Env {
   PAYMENT_PROVIDER: string
   /** Shared secret that proves a payment webhook really came from the provider. wrangler secret put PAYMENT_WEBHOOK_SECRET */
   PAYMENT_WEBHOOK_SECRET: string
+  /** Resend API key for sending email. wrangler secret put RESEND_API_KEY */
+  RESEND_API_KEY?: string
+  /** The sender shown on emails, for example: Build OS <no-reply@yourdomain.com> */
+  EMAIL_FROM?: string
+  /** The public address of the website, used to build links in emails, for example https://build-os.example.com */
+  APP_URL?: string
   /** Paystack secret key (sk_live_... / sk_test_...). wrangler secret put PAYSTACK_SECRET_KEY */
   PAYSTACK_SECRET_KEY?: string
   /** Where Paystack sends the customer after paying, for example https://your-site/wallet. Optional. */

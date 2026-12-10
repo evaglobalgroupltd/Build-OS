@@ -99,6 +99,7 @@ export async function purgeExpired(env: Env) {
   const now = new Date().toISOString()
   await env.DB.batch([
     env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(sessionCutoff),
+    env.DB.prepare('DELETE FROM password_resets WHERE expires_at < ?').bind(sessionCutoff),
     env.DB.prepare('DELETE FROM login_attempts WHERE window_start < ? AND (locked_until IS NULL OR locked_until < ?)').bind(sessionCutoff, now),
   ])
 }
