@@ -1494,3 +1494,321 @@ export function LiveLedgerPage() {
 
 // Kept so the file's icon imports stay meaningful if sections are reordered.
 export const LIVE_ICONS = { Wallet }
+
+/* =============================================================================
+ * ADMIN: PEOPLE
+ * ========================================================================== */
+
+interface AdminUser {
+  id: string
+  email: string
+  fullName: string
+  role: string
+  status: 'active' | 'suspended'
+  verificationStatus: string
+  trustScore: number
+  emailVerified?: boolean
+  createdAt: string
+}
+
+const ROLE_LABEL: Record<string, string> = {
+  client: 'Client',
+  diaspora_client: 'Diaspora client',
+  contractor: 'Contractor',
+  market_place: 'Supplier',
+  project_manager: 'Project manager',
+  professional: 'Professional',
+  admin: 'Admin',
+}
+const VERIFICATION_LABEL: Record<string, string> = {
+  unverified: 'Not verified',
+  pending: 'Waiting for review',
+  verified: 'Verified',
+  rejected: 'Rejected',
+  resubmission_required: 'Needs new documents',
+}
+const USERS_PAGE_SIZE = 25
+
+/** A strong temporary password the admin can hand over. Letters and numbers, no look-alike characters. */
+function temporaryPassword() {
+  const alphabet = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const bytes = crypto.getRandomValues(new Uint8Array(12))
+  const chars = Array.from(bytes, (b) => alphabet[b % alphabet.length])
+  return `${chars.join('')}7a`
+}
+
+export function LiveUsersPage() {
+  const { user: me } = useAuth()
+  const [search, setSearch] = useState('')
+  const [q, setQ] = useState('')
+  const [role, setRole] = useState('')
+  const [status, setStatus] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [creating, setCreating] = useState(false)
+  const { busy, run } = useAction()
+
+  const { data, error, loading, reload } = useLoad(
+    () => apiClient.get<{ users: AdminUser[]; total: number }>('/admin/users', { params: { q, role, status, limit: USERS_PAGE_SIZE, offset } }),
+    [q, role, status, offset],
+  )
+  const users = data?.users ?? []
+  const total = data?.total ?? 0
+
+  const change = (target: AdminUser, patch: Record<string, unknown>, success: string) =>
+    run(async () => {
+      await apiClient.patch(`/admin/users/${target.id}`, patch)
+      reload()
+    }, success)
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            setOffset(0)
+            setQ(search.trim())
+          }}
+        >
+          <FormField label="Search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name or email" />
+          <SelectField label="Role" value={role} onChange={(e) => { setOffset(0); setRole(e.target.value) }}>
+            <option value="">Everyone</option>
+            {Object.entries(ROLE_LABEL).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </SelectField>
+          <SelectField label="Status" value={status} onChange={(e) => { setOffset(0); setStatus(e.target.value) }}>
+            <option value="">Any</option>
+            <option value="active">Active</option>
+            <option value="suspended">Suspended</option>
+          </SelectField>
+          <Button type="submit" variant="secondary">Search</Button>
+        </form>
+        <Button icon={<UserPlus className="h-4 w-4" />} onClick={() => setCreating(true)}>
+          Add a person
+        </Button>
+      </div>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+
+      {data && users.length === 0 && <EmptyState icon={UserPlus} title="No one matches that" description="Try a different search or clear the filters." />}
+
+      {users.length > 0 && (
+        <Panel title={`${total} ${total === 1 ? 'person' : 'people'}`}>
+          <ul className="divide-y divide-line">
+            {users.map((person) => {
+              const isMe = person.id === me.id
+              return (
+                <li key={person.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-ink">
+                      {person.fullName} {isMe && <span className="text-xs font-normal text-ink/45">(you)</span>}
+                    </p>
+                    <p className="truncate text-xs text-ink/50">{person.email}</p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <Badge tone="neutral">{ROLE_LABEL[person.role] ?? person.role}</Badge>
+                      <Badge tone={person.status === 'active' ? 'teal' : 'brick'}>{person.status === 'active' ? 'Active' : 'Suspended'}</Badge>
+                      <Badge tone={person.emailVerified ? 'teal' : 'amber'}>{person.emailVerified ? 'Email confirmed' : 'Email not confirmed'}</Badge>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={`Verification for ${person.fullName}`}
+                      className="rounded-md border border-line bg-white px-2 py-1.5 text-xs text-ink"
+                      value={person.verificationStatus}
+                      disabled={busy}
+                      onChange={(e) => void change(person, { verificationStatus: e.target.value }, 'Verification updated')}
+                    >
+                      {Object.entries(VERIFICATION_LABEL).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label={`Role for ${person.fullName}`}
+                      className="rounded-md border border-line bg-white px-2 py-1.5 text-xs text-ink"
+                      value={person.role}
+                      disabled={busy || isMe}
+                      onChange={(e) => {
+                        if (!window.confirm(`Change ${person.fullName} to ${ROLE_LABEL[e.target.value]}? They will be signed out everywhere.`)) return
+                        void change(person, { role: e.target.value }, 'Role updated')
+                      }}
+                    >
+                      {Object.entries(ROLE_LABEL).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                    <Button
+                      size="sm"
+                      variant={person.status === 'active' ? 'danger' : 'secondary'}
+                      disabled={busy || isMe}
+                      onClick={() => {
+                        const suspending = person.status === 'active'
+                        if (suspending && !window.confirm(`Suspend ${person.fullName}? They will be signed out everywhere and cannot log in.`)) return
+                        void change(person, { status: suspending ? 'suspended' : 'active' }, suspending ? 'Account suspended' : 'Account reactivated')
+                      }}
+                    >
+                      {person.status === 'active' ? 'Suspend' : 'Reactivate'}
+                    </Button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+
+          <div className="mt-4 flex items-center justify-between text-xs text-ink/50">
+            <span>
+              Showing {offset + 1} to {Math.min(offset + USERS_PAGE_SIZE, total)} of {total}
+            </span>
+            <span className="flex gap-2">
+              <Button size="sm" variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - USERS_PAGE_SIZE))}>
+                Previous
+              </Button>
+              <Button size="sm" variant="ghost" disabled={offset + USERS_PAGE_SIZE >= total} onClick={() => setOffset(offset + USERS_PAGE_SIZE)}>
+                Next
+              </Button>
+            </span>
+          </div>
+        </Panel>
+      )}
+
+      {creating && <CreateUserModal onClose={() => setCreating(false)} onDone={reload} />}
+    </div>
+  )
+}
+
+function CreateUserModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [fullName, setFullName] = useState('')
+  const [email, setEmail] = useState('')
+  const [role, setRole] = useState('project_manager')
+  const [password, setPassword] = useState(temporaryPassword)
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+
+  const errors = {
+    fullName: fullName.trim().length >= 2 ? undefined : 'Enter their full name.',
+    email: /^\S+@\S+\.\S+$/.test(email.trim()) ? undefined : 'Enter a valid email address.',
+    password: password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password) ? undefined : 'Use at least 8 characters with letters and numbers.',
+  }
+
+  return (
+    <Modal title="Add a person" subtitle="They can log in straight away. Share the temporary password safely and ask them to change it." onClose={onClose}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setTouched(true)
+          if (Object.values(errors).some(Boolean)) return
+          const ok = await run(() => apiClient.post('/admin/users', { fullName: fullName.trim(), email: email.trim().toLowerCase(), role, password }), 'Account created')
+          if (ok) {
+            onDone()
+            onClose()
+          }
+        }}
+      >
+        <FormField label="Full name" value={fullName} onChange={(e) => setFullName(e.target.value)} error={touched ? errors.fullName : undefined} autoFocus />
+        <FormField label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} error={touched ? errors.email : undefined} />
+        <SelectField label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
+          {Object.entries(ROLE_LABEL).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </SelectField>
+        <FormField label="Temporary password" value={password} onChange={(e) => setPassword(e.target.value)} error={touched ? errors.password : undefined} />
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" disabled={busy}>Create account</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/* =============================================================================
+ * ADMIN: AUDIT LOG
+ * ========================================================================== */
+
+interface AuditEntry {
+  id: number
+  actorId: string | null
+  action: string
+  entityType: string
+  entityId: string | null
+  details: Record<string, unknown> | null
+  ip: string | null
+  createdAt: string
+}
+const AUDIT_PAGE_SIZE = 50
+const shortId = (value: string | null) => (value ? value.slice(0, 8) : 'system')
+
+export function LiveAuditPage() {
+  const [actionInput, setActionInput] = useState('')
+  const [action, setAction] = useState('')
+  const [entityType, setEntityType] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [open, setOpen] = useState<number | null>(null)
+
+  const { data, error, loading, reload } = useLoad(
+    () => apiClient.get<{ entries: AuditEntry[] }>('/admin/audit', { params: { action, entityType, limit: AUDIT_PAGE_SIZE, offset } }).then((r) => r.entries),
+    [action, entityType, offset],
+  )
+  const entries = data ?? []
+
+  return (
+    <div className="space-y-5">
+      <form
+        className="flex flex-wrap items-end gap-3"
+        onSubmit={(event) => {
+          event.preventDefault()
+          setOffset(0)
+          setAction(actionInput.trim())
+        }}
+      >
+        <FormField label="Action" value={actionInput} onChange={(e) => setActionInput(e.target.value)} placeholder="e.g. payout.paid" />
+        <SelectField label="About" value={entityType} onChange={(e) => { setOffset(0); setEntityType(e.target.value) }}>
+          <option value="">Everything</option>
+          {['user', 'project', 'milestone', 'evidence', 'payout', 'payment', 'escrow'].map((type) => (
+            <option key={type} value={type}>{type}</option>
+          ))}
+        </SelectField>
+        <Button type="submit" variant="secondary">Filter</Button>
+        <Button type="button" variant="ghost" onClick={reload}>Refresh</Button>
+      </form>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+      {data && entries.length === 0 && <EmptyState icon={ClipboardCheck} title="Nothing recorded" description="No events match those filters." />}
+
+      {entries.length > 0 && (
+        <Panel title="What happened, newest first">
+          <ul className="divide-y divide-line">
+            {entries.map((entry) => (
+              <li key={entry.id} className="py-2.5">
+                <button type="button" className="flex w-full flex-wrap items-center justify-between gap-2 text-left" onClick={() => setOpen(open === entry.id ? null : entry.id)}>
+                  <span className="text-sm font-medium text-ink">{entry.action.replace(/[._]/g, ' ')}</span>
+                  <span className="text-xs text-ink/50">
+                    {new Date(entry.createdAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })} · by {shortId(entry.actorId)} · {entry.entityType} {shortId(entry.entityId)}
+                  </span>
+                </button>
+                {open === entry.id && (
+                  <pre className="mt-2 overflow-x-auto rounded-lg bg-paper p-3 text-xs text-ink/70">
+                    {JSON.stringify({ actor: entry.actorId, entity: entry.entityId, ip: entry.ip, details: entry.details }, null, 2)}
+                  </pre>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - AUDIT_PAGE_SIZE))}>
+              Newer
+            </Button>
+            <Button size="sm" variant="ghost" disabled={entries.length < AUDIT_PAGE_SIZE} onClick={() => setOffset(offset + AUDIT_PAGE_SIZE)}>
+              Older
+            </Button>
+          </div>
+        </Panel>
+      )}
+    </div>
+  )
+}

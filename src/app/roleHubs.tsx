@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveLedgerPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveLedgerPage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -679,8 +679,8 @@ export const adminRoutes = (
       path={`${A}/users`}
       element={<HubLayout title="Users" tabs={tabsOf(`${A}/users`, [['All users', ''], ['Audit logs', 'audit-logs'], ['Settings', 'settings']])} />}
     >
-      <Route index element={<Users />} />
-      <Route path="audit-logs" element={<AuditLogs />} />
+      <Route index element={isLive ? <LiveUsersPage /> : <Users />} />
+      <Route path="audit-logs" element={isLive ? <LiveAuditPage /> : <AuditLogs />} />
       <Route path="settings" element={<AdminSettings />} />
     </Route>
     <Route
