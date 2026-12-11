@@ -138,6 +138,10 @@ interface Payout {
   accountLast4: string
   accountName: string
   status: 'pending' | 'paid' | 'failed'
+  /** Saved with Paystack, so an admin can send it from the app. */
+  viaProvider?: boolean
+  /** Handed to Paystack; waiting for the bank. */
+  processing?: boolean
   createdAt: string
 }
 
@@ -1259,15 +1263,19 @@ function TopUpModal({ onClose, onDone }: { onClose: () => void; onDone: () => vo
 function WithdrawModal({ balanceKobo, onClose, onDone }: { balanceKobo: number; onClose: () => void; onDone: () => void }) {
   const [amount, setAmount] = useState('')
   const [bank, setBank] = useState('')
+  const [bankCode, setBankCode] = useState('')
   const [number, setNumber] = useState('')
   const [holder, setHolder] = useState('')
   const [touched, setTouched] = useState(false)
   const { busy, run } = useAction()
   const kobo = nairaToKobo(amount)
+  // With real payments the bank must come from Paystack's list, so its code is always valid.
+  const bankList = useLoad(() => apiClient.get<{ providerBanks: boolean; banks: { name: string; code: string }[] }>('/banks'), [])
+  const pickFromList = Boolean(bankList.data?.providerBanks)
 
   const errors = {
     amount: kobo >= 10_000 ? (kobo > balanceKobo ? `You can withdraw up to ${formatKobo(balanceKobo)}.` : undefined) : 'The smallest withdrawal is ₦100.',
-    bank: bank.trim().length >= 2 ? undefined : 'Enter the bank name.',
+    bank: pickFromList ? (bankCode ? undefined : 'Choose your bank.') : bank.trim().length >= 2 ? undefined : 'Enter the bank name.',
     number: /^\d{10}$/.test(number.trim()) ? undefined : 'A Nigerian account number has 10 digits.',
     holder: holder.trim().length >= 2 ? undefined : 'Enter the name on the account.',
   }
@@ -1281,7 +1289,18 @@ function WithdrawModal({ balanceKobo, onClose, onDone }: { balanceKobo: number; 
           event.preventDefault()
           setTouched(true)
           if (Object.values(errors).some(Boolean)) return
-          const ok = await run(() => apiClient.post('/wallet/withdraw', { amountKobo: kobo, bankName: bank.trim(), accountNumber: number.trim(), accountName: holder.trim() }), 'Withdrawal requested')
+          const chosen = bankList.data?.banks.find((b) => b.code === bankCode)
+          const ok = await run(
+            () =>
+              apiClient.post('/wallet/withdraw', {
+                amountKobo: kobo,
+                bankName: pickFromList ? (chosen?.name ?? '') : bank.trim(),
+                ...(pickFromList ? { bankCode } : {}),
+                accountNumber: number.trim(),
+                accountName: holder.trim(),
+              }),
+            'Withdrawal requested',
+          )
           if (ok) {
             onDone()
             onClose()
@@ -1289,7 +1308,18 @@ function WithdrawModal({ balanceKobo, onClose, onDone }: { balanceKobo: number; 
         }}
       >
         <FormField label="Amount (₦)" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" error={touched ? errors.amount : undefined} autoFocus />
-        <FormField label="Bank" value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. GTBank" error={touched ? errors.bank : undefined} />
+        {pickFromList ? (
+          <SelectField label="Bank" value={bankCode} onChange={(e) => setBankCode(e.target.value)} error={touched ? errors.bank : undefined}>
+            <option value="">Choose your bank</option>
+            {bankList.data!.banks.map((b) => (
+              <option key={b.code} value={b.code}>
+                {b.name}
+              </option>
+            ))}
+          </SelectField>
+        ) : (
+          <FormField label="Bank" value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. GTBank" error={touched ? errors.bank : undefined} />
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <FormField label="Account number" value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" maxLength={10} error={touched ? errors.number : undefined} />
           <FormField label="Account name" value={holder} onChange={(e) => setHolder(e.target.value)} error={touched ? errors.holder : undefined} />
@@ -1366,14 +1396,73 @@ export function LiveLedgerPage() {
                 <span className="text-sm text-ink/70">
                   <strong className="text-ink">{formatKobo(payout.amountKobo)}</strong> to {payout.accountName}, {payout.bankName} ****{payout.accountLast4}
                 </span>
-                <span className="flex gap-2">
-                  <Button size="sm" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payouts/${payout.id}/mock-complete`, { outcome: 'success' }); payouts.reload(); summary.reload() }, 'Marked as paid')}>
-                    Mark paid
-                  </Button>
-                  <Button size="sm" variant="danger" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payouts/${payout.id}/mock-complete`, { outcome: 'failed' }); payouts.reload(); summary.reload() }, 'Marked as failed. The money went back to the wallet.')}>
-                    Mark failed
-                  </Button>
-                </span>
+                {payout.viaProvider ? (
+                  payout.processing ? (
+                    /* Handed to Paystack: the bank is working on it. The webhook normally closes it by itself. */
+                    <span className="flex items-center gap-3">
+                      <span className="text-xs text-ink/50">Waiting for the bank</span>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            const res = await apiClient.post<{ note?: string }>(`/payouts/${payout.id}/refresh`)
+                            if (res.note) toast.info(res.note)
+                            payouts.reload()
+                            summary.reload()
+                          })
+                        }
+                      >
+                        Check status
+                      </Button>
+                    </span>
+                  ) : (
+                    <span className="flex gap-2">
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          if (!window.confirm(`Send ${formatKobo(payout.amountKobo)} to ${payout.accountName} (${payout.bankName}) now?`)) return
+                          void run(async () => {
+                            const res = await apiClient.post<{ note?: string }>(`/payouts/${payout.id}/send`)
+                            if (res.note) toast.info(res.note)
+                            payouts.reload()
+                            summary.reload()
+                          }, 'Sent to Paystack')
+                        }}
+                      >
+                        Send with Paystack
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() => {
+                          const reason = window.prompt('Why are you turning this withdrawal down? The person gets their money back.')
+                          if (!reason || reason.trim().length < 3) return
+                          void run(async () => {
+                            await apiClient.post(`/payouts/${payout.id}/reject`, { reason: reason.trim() })
+                            payouts.reload()
+                            summary.reload()
+                          }, 'Rejected. The money went back to the wallet.')
+                        }}
+                      >
+                        Reject
+                      </Button>
+                    </span>
+                  )
+                ) : (
+                  /* Test mode: there is no real bank, so the admin settles it by hand. */
+                  <span className="flex gap-2">
+                    <Button size="sm" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payouts/${payout.id}/mock-complete`, { outcome: 'success' }); payouts.reload(); summary.reload() }, 'Marked as paid')}>
+                      Mark paid
+                    </Button>
+                    <Button size="sm" variant="danger" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/payouts/${payout.id}/mock-complete`, { outcome: 'failed' }); payouts.reload(); summary.reload() }, 'Marked as failed. The money went back to the wallet.')}>
+                      Mark failed
+                    </Button>
+                  </span>
+                )}
               </li>
             ))}
           </ul>

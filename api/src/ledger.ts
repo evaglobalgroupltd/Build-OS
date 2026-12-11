@@ -46,7 +46,7 @@ import { z } from 'zod'
 
 import { access, need, type MilestoneRow, type ProjectRow } from './access'
 import { requireAuth, requireRole } from './auth'
-import { createPaystackProvider, verifyPaystackSignature, type PaystackVerification } from './paystack'
+import { createPaystackProvider, createRecipient, listBanks, resolveAccount, startTransfer, verifyPaystackSignature, verifyTransfer, type PaystackBank, type PaystackVerification } from './paystack'
 import {
   ApiError,
   all,
@@ -54,6 +54,7 @@ import {
   badRequest,
   conflict,
   fields,
+  forbidden,
   first,
   hexEqual,
   hmacHex,
@@ -410,7 +411,13 @@ ledger.post('/webhooks/paystack', async (c) => {
   } catch {
     throw badRequest('Send a JSON body.')
   }
-  // Only a successful charge matters. Everything else (transfers, refunds, ...) is acknowledged and ignored.
+  // Money going out: the bank finished (or failed) a transfer we sent. Paystack is asked directly before anything changes.
+  if (event.event === 'transfer.success' || event.event === 'transfer.failed' || event.event === 'transfer.reversed') {
+    const payout = await first<PayoutRow>(c.env.DB.prepare('SELECT * FROM payouts WHERE transfer_reference = ?').bind(String(event.data?.reference ?? '')))
+    if (payout) await settlePayoutFromProvider(c, payout, null)
+    return c.json({ ok: true })
+  }
+  // Only a successful charge matters for money coming in. Everything else is acknowledged and ignored.
   if (event.event !== 'charge.success') return c.json({ ok: true, ignored: true })
 
   const payment = await first<PaymentRow>(
@@ -432,6 +439,10 @@ interface PayoutRow {
   status: 'pending' | 'paid' | 'failed'
   created_at: string
   completed_at: string | null
+  bank_code: string | null
+  recipient_code: string | null
+  transfer_reference: string | null
+  transfer_code: string | null
 }
 
 const payoutPayload = (row: PayoutRow) => ({
@@ -442,6 +453,10 @@ const payoutPayload = (row: PayoutRow) => ({
   accountLast4: row.account_last4,
   accountName: row.account_name,
   status: row.status,
+  /** True when the bank details were saved with Paystack, so an admin can send this payout from the app. */
+  viaProvider: Boolean(row.recipient_code),
+  /** True once the transfer has been handed to Paystack and we are waiting for the bank. */
+  processing: Boolean(row.transfer_reference),
   createdAt: row.created_at,
   completedAt: row.completed_at,
 })
@@ -451,6 +466,8 @@ const withdrawSchema = z.object({
   bankName: z.string().trim().min(2).max(80),
   accountNumber: z.string().trim().regex(/^\d{10}$/, 'A Nigerian account number has 10 digits.'),
   accountName: z.string().trim().min(2).max(120),
+  /** Paystack's code for the bank. Required when real payments are on. */
+  bankCode: z.string().trim().regex(/^\d{3,6}$/, 'Choose your bank from the list.').optional(),
 })
 
 ledger.post('/wallet/withdraw', requireAuth, requireRole('client', 'diaspora_client', 'contractor', 'market_place', 'professional'), async (c) => {
@@ -490,6 +507,16 @@ ledger.post('/wallet/withdraw', requireAuth, requireRole('client', 'diaspora_cli
     throw new ApiError(409, 'insufficient_funds', 'Your wallet does not have enough money for that.', { balanceKobo: balance })
   }
 
+  // With real payments the bank account is saved with Paystack BEFORE any money moves, so a bad account
+  // number is caught now and costs nothing. We keep only Paystack's recipient code, never the full number.
+  let recipient: { recipientCode: string; bankCode: string; accountName: string } | null = null
+  if (c.env.PAYMENT_PROVIDER === 'paystack') {
+    if (!body.bankCode) throw new ApiError(400, 'bank_required', 'Choose your bank from the list.')
+    const secret = requireSecret(c.env)
+    const accountName = await resolveAccount(secret, body.accountNumber, body.bankCode)
+    recipient = { recipientCode: await createRecipient(secret, { name: accountName, accountNumber: body.accountNumber, bankCode: body.bankCode }), bankCode: body.bankCode, accountName }
+  }
+
   const payoutId = newId()
   const entry = entryStatements(
     c,
@@ -502,8 +529,8 @@ ledger.post('/wallet/withdraw', requireAuth, requireRole('client', 'diaspora_cli
   try {
     await c.env.DB.batch([
       c.env.DB.prepare(
-        'INSERT INTO payouts (id, user_id, amount_kobo, bank_name, account_last4, account_name) VALUES (?, ?, ?, ?, ?, ?)',
-      ).bind(payoutId, user.id, body.amountKobo, body.bankName, body.accountNumber.slice(-4), body.accountName),
+        'INSERT INTO payouts (id, user_id, amount_kobo, bank_name, account_last4, account_name, bank_code, recipient_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ).bind(payoutId, user.id, body.amountKobo, body.bankName, body.accountNumber.slice(-4), recipient?.accountName ?? body.accountName, recipient?.bankCode ?? null, recipient?.recipientCode ?? null),
       ...entry.statements,
       auditStmt(c, user.id, 'payout.request', 'payout', payoutId, { amountKobo: body.amountKobo }),
     ])
@@ -524,43 +551,178 @@ ledger.get('/payouts', requireAuth, async (c) => {
   return c.json({ payouts: rows.map(payoutPayload) })
 })
 
+const requireSecret = (env: Env): string => {
+  if (!env.PAYSTACK_SECRET_KEY) throw new ApiError(501, 'provider_not_configured', 'Online payments are not set up yet.')
+  return env.PAYSTACK_SECRET_KEY
+}
+
+const loadPayout = (c: Ctx, id: string) => first<PayoutRow>(c.env.DB.prepare('SELECT * FROM payouts WHERE id = ?').bind(id))
+
+/**
+ * Closes a pending payout. Paid: nothing else moves (the money already left the wallet when it was requested).
+ * Failed: the money goes back to the wallet in the same step. Safe to call twice: only a pending payout changes.
+ * `onlyIfUnsent` makes a rejection impossible once the transfer has been handed to Paystack.
+ */
+async function settlePayout(c: Ctx, payout: PayoutRow, outcome: 'paid' | 'failed', actorId: string | null, options: { reason?: string; onlyIfUnsent?: boolean } = {}) {
+  if (payout.status !== 'pending') return
+  const stamp = now()
+  const details = options.reason ? { reason: options.reason } : undefined
+  if (outcome === 'paid') {
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE payouts SET status = 'paid', completed_at = ? WHERE id = ? AND status = 'pending'").bind(stamp, payout.id),
+      auditStmt(c, actorId, 'payout.paid', 'payout', payout.id, details, true),
+    ])
+    return
+  }
+  const walletId = await ensureWallet(c, payout.user_id)
+  const entry = entryStatements(
+    c,
+    { kind: 'withdrawal_reversal', key: `withdraw-reversal:${payout.id}`, userId: payout.user_id, description: 'Withdrawal failed, money returned' },
+    [
+      { accountId: SYS_PAYOUT, amountKobo: -payout.amount_kobo },
+      { accountId: walletId, amountKobo: payout.amount_kobo },
+    ],
+    true,
+  )
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare(`UPDATE payouts SET status = 'failed', completed_at = ? WHERE id = ? AND status = 'pending'${options.onlyIfUnsent ? ' AND transfer_reference IS NULL' : ''}`).bind(stamp, payout.id),
+      ...entry.statements,
+      auditStmt(c, actorId, 'payout.failed', 'payout', payout.id, details, true),
+    ])
+  } catch (error) {
+    if (!isDuplicateKey(error)) throw error
+  }
+}
+
+/** Asks Paystack what happened to a sent transfer and closes the payout to match. Safe to repeat. */
+async function settlePayoutFromProvider(c: Ctx, payout: PayoutRow, actorId: string | null): Promise<{ payout: PayoutRow; notFound: boolean }> {
+  if (payout.status !== 'pending' || !payout.transfer_reference) return { payout, notFound: false }
+  const result = await verifyTransfer(requireSecret(c.env), payout.transfer_reference)
+  if (result.status === 'not_found') return { payout, notFound: true }
+  if (result.status === 'success') {
+    if (result.amountKobo !== payout.amount_kobo) {
+      console.error('Transfer amount mismatch', { payoutId: payout.id, expected: payout.amount_kobo, got: result.amountKobo })
+      throw new ApiError(422, 'amount_mismatch', 'The amount does not match this payout.')
+    }
+    await settlePayout(c, payout, 'paid', actorId)
+  } else if (result.status === 'failed') {
+    await settlePayout(c, payout, 'failed', actorId, { reason: 'The bank transfer failed.' })
+  }
+  return { payout: (await loadPayout(c, payout.id))!, notFound: false }
+}
+
 /** Mock bank transfer result. A failed payout puts the money back in the wallet. */
 ledger.post('/payouts/:id/mock-complete', requireAuth, requireRole('admin'), async (c) => {
   if (!mockPaymentsAllowed(c.env)) throw notFound('That endpoint')
-  const payout = await first<PayoutRow>(c.env.DB.prepare('SELECT * FROM payouts WHERE id = ?').bind(c.req.param('id')))
+  const payout = await loadPayout(c, c.req.param('id'))
   if (!payout) throw notFound('That payout')
   const { outcome } = parse(z.object({ outcome: z.enum(['success', 'failed']) }), await jsonBody(c))
-  if (payout.status !== 'pending') return c.json({ payout: payoutPayload(payout) })
+  await settlePayout(c, payout, outcome === 'success' ? 'paid' : 'failed', c.get('user').id)
+  return c.json({ payout: payoutPayload((await loadPayout(c, payout.id))!) })
+})
 
-  const stamp = now()
+/** Hands a pending payout to Paystack to pay into the person's bank. An admin presses the button: a person approves every payout. */
+ledger.post('/payouts/:id/send', requireAuth, requireRole('admin'), async (c) => {
   const actor = c.get('user').id
-  if (outcome === 'success') {
+  const payout = await loadPayout(c, c.req.param('id'))
+  if (!payout) throw notFound('That payout')
+  if (payout.status !== 'pending') throw conflict('not_pending', 'This payout is already closed.')
+  if (!payout.recipient_code) throw conflict('no_recipient', 'This payout has no saved bank recipient, so it cannot be sent from here.')
+  if (payout.transfer_reference) throw conflict('already_sent', 'This payout was already sent to Paystack. Use "Check status".')
+  if (payout.user_id === actor) throw forbidden('You cannot approve your own withdrawal.')
+  const secret = requireSecret(c.env)
+
+  // Claim first, then send. The reference is fixed per payout, so even a double click, a retry or two admins
+  // at once can only ever produce ONE transfer.
+  const reference = `bos-payout-${payout.id}`
+  const claim = await c.env.DB.prepare(
+    "UPDATE payouts SET transfer_reference = ?, sent_by = ?, sent_at = ? WHERE id = ? AND status = 'pending' AND transfer_reference IS NULL",
+  )
+    .bind(reference, actor, now(), payout.id)
+    .run()
+  if (claim.meta.changes !== 1) throw conflict('already_sent', 'This payout was already sent to Paystack. Use "Check status".')
+
+  const started = await startTransfer(secret, { amountKobo: payout.amount_kobo, recipientCode: payout.recipient_code, reference, reason: 'Build OS withdrawal' })
+
+  if (started.kind === 'refused') {
+    // Paystack said no, so nothing went out and the payout can be tried again (for example after topping up Paystack).
     await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE payouts SET status = 'paid', completed_at = ? WHERE id = ? AND status = 'pending'").bind(stamp, payout.id),
-      auditStmt(c, actor, 'payout.paid', 'payout', payout.id, undefined, true),
+      c.env.DB.prepare("UPDATE payouts SET transfer_reference = NULL, sent_by = NULL, sent_at = NULL WHERE id = ? AND status = 'pending' AND transfer_code IS NULL").bind(payout.id),
+      auditStmt(c, actor, 'payout.send_refused', 'payout', payout.id, { message: started.message }),
     ])
-  } else {
-    const walletId = await ensureWallet(c, payout.user_id)
-    const entry = entryStatements(
-      c,
-      { kind: 'withdrawal_reversal', key: `withdraw-reversal:${payout.id}`, userId: payout.user_id, description: 'Withdrawal failed, money returned' },
-      [
-        { accountId: SYS_PAYOUT, amountKobo: -payout.amount_kobo },
-        { accountId: walletId, amountKobo: payout.amount_kobo },
-      ],
-      true,
-    )
+    throw new ApiError(502, 'transfer_refused', `Paystack did not accept the transfer: ${started.message}`)
+  }
+  if (started.kind === 'unknown') {
+    // We cannot tell whether it went out. The claim stays, so it cannot be sent twice; "Check status" settles it.
+    await c.env.DB.batch([auditStmt(c, actor, 'payout.send_unknown', 'payout', payout.id)])
+    return c.json({ payout: payoutPayload((await loadPayout(c, payout.id))!), note: 'We could not confirm whether Paystack received the transfer. Wait a minute, then press "Check status".' }, 202)
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE payouts SET transfer_code = ? WHERE id = ?').bind(started.transferCode, payout.id),
+    auditStmt(c, actor, 'payout.send', 'payout', payout.id, { transferCode: started.transferCode, status: started.status }),
+  ])
+  if (started.status === 'otp') {
+    return c.json({ payout: payoutPayload((await loadPayout(c, payout.id))!), note: 'Paystack is waiting for an OTP. Turn off "Confirm transfers before sending" in your Paystack settings, or finish this transfer in the Paystack dashboard.' }, 202)
+  }
+  if (started.status === 'success') {
     try {
-      await c.env.DB.batch([
-        c.env.DB.prepare("UPDATE payouts SET status = 'failed', completed_at = ? WHERE id = ? AND status = 'pending'").bind(stamp, payout.id),
-        ...entry.statements,
-        auditStmt(c, actor, 'payout.failed', 'payout', payout.id, undefined, true),
-      ])
+      return c.json({ payout: payoutPayload((await settlePayoutFromProvider(c, (await loadPayout(c, payout.id))!, actor)).payout) })
     } catch (error) {
-      if (!isDuplicateKey(error)) throw error
+      console.error('Could not confirm an instant transfer yet; the webhook will', String(error))
     }
   }
-  return c.json({ payout: payoutPayload((await first<PayoutRow>(c.env.DB.prepare('SELECT * FROM payouts WHERE id = ?').bind(payout.id)))!) })
+  return c.json({ payout: payoutPayload((await loadPayout(c, payout.id))!) })
+})
+
+/** Asks Paystack where a sent transfer stands. The webhook normally does this on its own. */
+ledger.post('/payouts/:id/refresh', requireAuth, requireRole('admin'), async (c) => {
+  const payout = await loadPayout(c, c.req.param('id'))
+  if (!payout) throw notFound('That payout')
+  if (payout.status !== 'pending' || !payout.transfer_reference) return c.json({ payout: payoutPayload(payout) })
+
+  const { payout: latest, notFound: missing } = await settlePayoutFromProvider(c, payout, c.get('user').id)
+  if (missing && !latest.transfer_code) {
+    // Paystack has no such transfer, so it never went out: free the payout to be sent again.
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE payouts SET transfer_reference = NULL, sent_by = NULL, sent_at = NULL WHERE id = ? AND status = 'pending' AND transfer_code IS NULL").bind(payout.id),
+      auditStmt(c, c.get('user').id, 'payout.send_cleared', 'payout', payout.id),
+    ])
+    return c.json({ payout: payoutPayload((await loadPayout(c, payout.id))!), note: 'Paystack has no record of that transfer, so nothing was sent. You can send it again.' })
+  }
+  return c.json({ payout: payoutPayload(latest) })
+})
+
+/** Turns a withdrawal down (for example, it looks like fraud). The money goes straight back to the wallet. */
+ledger.post('/payouts/:id/reject', requireAuth, requireRole('admin'), async (c) => {
+  const payout = await loadPayout(c, c.req.param('id'))
+  if (!payout) throw notFound('That payout')
+  const { reason } = parse(z.object({ reason: z.string().trim().min(3).max(200) }), await jsonBody(c))
+  if (payout.status !== 'pending') throw conflict('not_pending', 'This payout is already closed.')
+  if (payout.transfer_reference) throw conflict('already_sent', 'This payout was already sent to Paystack, so it cannot be rejected. Use "Check status".')
+  await settlePayout(c, payout, 'failed', c.get('user').id, { reason, onlyIfUnsent: true })
+  const after = (await loadPayout(c, payout.id))!
+  if (after.status !== 'failed') throw conflict('already_sent', 'This payout was just sent to Paystack, so it cannot be rejected. Use "Check status".')
+  return c.json({ payout: payoutPayload(after) })
+})
+
+/* ----------------------------------------------------------------- banks */
+
+const MOCK_BANKS: PaystackBank[] = [
+  { name: 'Access Bank', code: '044' },
+  { name: 'First Bank of Nigeria', code: '011' },
+  { name: 'Guaranty Trust Bank', code: '058' },
+  { name: 'United Bank for Africa', code: '033' },
+  { name: 'Zenith Bank', code: '057' },
+]
+let bankCache: { at: number; banks: PaystackBank[] } | null = null
+
+/** The banks people can withdraw to. With real payments this is Paystack's own list, so every code is valid. */
+ledger.get('/banks', requireAuth, async (c) => {
+  if (c.env.PAYMENT_PROVIDER !== 'paystack') return c.json({ providerBanks: false, banks: MOCK_BANKS })
+  if (!bankCache || Date.now() - bankCache.at > 6 * 60 * 60 * 1000) bankCache = { at: Date.now(), banks: await listBanks(requireSecret(c.env)) }
+  return c.json({ providerBanks: true, banks: bankCache.banks })
 })
 
 /* ---------------------------------------------------------------- escrow */
