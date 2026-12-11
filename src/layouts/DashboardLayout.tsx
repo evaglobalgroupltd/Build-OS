@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { useLocation } from 'react-router-dom'
 
+import { EmailConfirmBanner } from '@/components/feedback/EmailConfirmBanner'
 import { Sidebar } from './components/Sidebar'
 import { Topbar } from './components/Topbar'
 interface DashboardLayoutProps {
@@ -91,6 +92,8 @@ export function DashboardLayout({
           onMenuClick={openMobileNav}
           elevated={scrolled}
         />
+
+        <EmailConfirmBanner />
 
         <main
           id="main-content"

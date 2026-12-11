@@ -43,6 +43,8 @@ export interface User {
   // Editable on the Profile page.
   phone?: string
   company?: string
+  /** Live mode only: false until the person opens the link we email them. Undefined in demo mode. */
+  emailVerified?: boolean
 }
 
 export interface NavItem {

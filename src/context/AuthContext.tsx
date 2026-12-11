@@ -59,6 +59,7 @@ const toUser = (account: ApiUser): User => ({
   avatarInitials: initialsOf(account.fullName),
   phone: account.phone ?? undefined,
   company: account.company ?? undefined,
+  emailVerified: account.emailVerified,
 })
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
