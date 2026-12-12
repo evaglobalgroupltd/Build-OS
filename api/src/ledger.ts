@@ -46,6 +46,7 @@ import { z } from 'zod'
 
 import { access, need, type MilestoneRow, type ProjectRow } from './access'
 import { requireAuth, requireRole } from './auth'
+import { naira, notify } from './notifications'
 import { createPaystackProvider, createRecipient, listBanks, resolveAccount, startTransfer, verifyPaystackSignature, verifyTransfer, type PaystackBank, type PaystackVerification } from './paystack'
 import {
   ApiError,
@@ -245,7 +246,18 @@ async function settlePayment(c: Ctx, paymentId: string, outcome: 'success' | 'fa
       if (!isDuplicateKey(error)) throw error
     }
   }
-  return (await first<PaymentRow>(c.env.DB.prepare('SELECT * FROM payments WHERE id = ?').bind(payment.id)))!
+  const settled = (await first<PaymentRow>(c.env.DB.prepare('SELECT * FROM payments WHERE id = ?').bind(payment.id)))!
+  // Only the request that actually settled it (not a repeat) rings the bell.
+  if (settled.completed_at === stamp) {
+    await notify(
+      c,
+      [payment.user_id],
+      settled.status === 'succeeded'
+        ? { type: 'payment', title: `Wallet topped up: ${naira(payment.amount_kobo)}`, body: 'The money is ready to use.', entityType: 'wallet' }
+        : { type: 'payment', title: 'Your payment did not go through', body: 'Nothing was added to your wallet.', entityType: 'wallet' },
+    )
+  }
+  return settled
 }
 
 /* ---------------------------------------------------------------- wallet */
@@ -572,6 +584,10 @@ async function settlePayout(c: Ctx, payout: PayoutRow, outcome: 'paid' | 'failed
       c.env.DB.prepare("UPDATE payouts SET status = 'paid', completed_at = ? WHERE id = ? AND status = 'pending'").bind(stamp, payout.id),
       auditStmt(c, actorId, 'payout.paid', 'payout', payout.id, details, true),
     ])
+    const after = await loadPayout(c, payout.id)
+    if (after?.status === 'paid' && after.completed_at === stamp) {
+      await notify(c, [payout.user_id], { type: 'payment', title: `Withdrawal sent: ${naira(payout.amount_kobo)}`, body: `Paid to ${payout.account_name}, ${payout.bank_name} ****${payout.account_last4}.`, entityType: 'wallet' })
+    }
     return
   }
   const walletId = await ensureWallet(c, payout.user_id)
@@ -592,6 +608,15 @@ async function settlePayout(c: Ctx, payout: PayoutRow, outcome: 'paid' | 'failed
     ])
   } catch (error) {
     if (!isDuplicateKey(error)) throw error
+  }
+  const after = await loadPayout(c, payout.id)
+  if (after?.status === 'failed' && after.completed_at === stamp) {
+    await notify(c, [payout.user_id], {
+      type: 'payment',
+      title: `Withdrawal returned: ${naira(payout.amount_kobo)}`,
+      body: `${options.reason ?? 'The bank transfer did not go through'}. The money is back in your wallet.`,
+      entityType: 'wallet',
+    })
   }
 }
 
@@ -800,6 +825,9 @@ ledger.post('/projects/:id/escrow/fund', requireAuth, async (c) => {
     if (isDuplicateKey(error)) duplicate = true
     else translateLedgerError(error)
   }
+  if (!duplicate) {
+    await notify(c, [project.contractor_id, project.pm_id], { type: 'escrow', title: `Escrow funded: ${naira(amountKobo)}`, body: `${project.name} now has money held for the work.`, entityType: 'project', entityId: project.id })
+  }
   return c.json({ ok: true, duplicate, escrowBalanceKobo: await balanceOf(c, escrowId), walletBalanceKobo: await balanceOf(c, walletId) }, duplicate ? 200 : 201)
 })
 
@@ -824,6 +852,7 @@ ledger.post('/projects/:id/escrow/refund', requireAuth, requireRole('admin'), as
   } catch (error) {
     translateLedgerError(error)
   }
+  await notify(c, [project.owner_id], { type: 'escrow', title: `Refund received: ${naira(body.amountKobo)}`, body: `${body.reason}. The money is back in your wallet.`, entityType: 'wallet' })
   return c.json({ ok: true, escrowBalanceKobo: await balanceOf(c, escrowId) })
 })
 

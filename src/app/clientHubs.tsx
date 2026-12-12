@@ -12,7 +12,7 @@ import {
 } from '@/app/roleHubs'
 import { projects } from '@/data/mockData'
 import { isLive } from '@/lib/api'
-import { LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import type { Project } from '@/modules/projects/types'
 
 import {
@@ -317,7 +317,7 @@ export const clientHubRoutes = (
       path="/app/client/updates/notifications"
       element={
         <ModulePage title="Notifications" tabs={updatesTabs}>
-          <Notifications />
+          {isLive ? <LiveNotificationsPage /> : <Notifications />}
         </ModulePage>
       }
     />

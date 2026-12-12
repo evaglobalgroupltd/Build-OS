@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveLedgerPage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveLedgerPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -150,7 +150,7 @@ const workspaceRoutes = (base: string) => (
       path={`${base}/updates/notifications`}
       element={
         <ModulePage title="Notifications" tabs={updatesTabsFor(base)}>
-          <Notifications />
+          {isLive ? <LiveNotificationsPage /> : <Notifications />}
         </ModulePage>
       }
     />

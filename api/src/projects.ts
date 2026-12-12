@@ -46,6 +46,7 @@ import { z } from 'zod'
 import { access, has, loadMilestone, need, type MilestoneRow, type MilestoneStatus, type ProjectRow } from './access'
 import { requireAuth, requireRole } from './auth'
 import { approveAndRelease } from './ledger'
+import { naira, notify } from './notifications'
 import {
   ApiError,
   CLIENT_ROLES,
@@ -435,6 +436,9 @@ projects.put('/projects/:id/contractor', async (c) => {
     c.env.DB.prepare('UPDATE projects SET contractor_id = ?, updated_at = ? WHERE id = ?').bind(contractorId, now(), project.id),
     auditStmt(c, c.get('user').id, 'project.assign_contractor', 'project', project.id, { from: project.contractor_id, to: contractorId }),
   ])
+  if (contractorId && contractorId !== project.contractor_id) {
+    await notify(c, [contractorId], { type: 'project_update', title: `You were assigned to ${project.name}`, body: 'Open the project to see its milestones.', entityType: 'project', entityId: project.id })
+  }
   const row = await first<ProjectRow>(c.env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(project.id))
   return c.json({ project: projectPayload(row!) })
 })
@@ -449,6 +453,9 @@ projects.put('/projects/:id/pm', async (c) => {
     c.env.DB.prepare('UPDATE projects SET pm_id = ?, updated_at = ? WHERE id = ?').bind(pmId, now(), project.id),
     auditStmt(c, c.get('user').id, 'project.assign_pm', 'project', project.id, { from: project.pm_id, to: pmId }),
   ])
+  if (pmId && pmId !== project.pm_id) {
+    await notify(c, [pmId], { type: 'project_update', title: `You are the project manager for ${project.name}`, entityType: 'project', entityId: project.id })
+  }
   const row = await first<ProjectRow>(c.env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(project.id))
   return c.json({ project: projectPayload(row!) })
 })
@@ -463,6 +470,7 @@ projects.post('/projects/:id/members', async (c) => {
     c.env.DB.prepare('INSERT OR IGNORE INTO project_members (project_id, user_id, added_by) VALUES (?, ?, ?)').bind(project.id, userId, c.get('user').id),
     auditStmt(c, c.get('user').id, 'project.add_member', 'project', project.id, { userId }),
   ])
+  await notify(c, [userId], { type: 'project_update', title: `You were added to ${project.name}`, entityType: 'project', entityId: project.id })
   return c.json({ ok: true }, 201)
 })
 
@@ -551,13 +559,15 @@ projects.patch('/milestones/:id', async (c) => {
 })
 
 projects.post('/milestones/:id/start', async (c) => {
-  const { milestone, relations } = await loadMilestone(c, c.req.param('id'))
+  const { milestone, project, relations } = await loadMilestone(c, c.req.param('id'))
   need(relations, 'contractor', 'admin')
-  return c.json({ milestone: milestonePayload(await moveMilestone(c, milestone, ['pending'], 'in_progress', 'milestone.start')) })
+  const updated = await moveMilestone(c, milestone, ['pending'], 'in_progress', 'milestone.start')
+  await notify(c, [project.pm_id, project.owner_id], { type: 'milestone', title: `Work started: ${milestone.title}`, body: project.name, entityType: 'project', entityId: project.id })
+  return c.json({ milestone: milestonePayload(updated) })
 })
 
 projects.post('/milestones/:id/submit', async (c) => {
-  const { milestone, relations } = await loadMilestone(c, c.req.param('id'))
+  const { milestone, project, relations } = await loadMilestone(c, c.req.param('id'))
   need(relations, 'contractor', 'admin')
   assertCanMove(milestone, ['in_progress', 'rejected'], 'submitted')
 
@@ -571,11 +581,12 @@ projects.post('/milestones/:id/submit', async (c) => {
     sets: ['submitted_at = ?', 'rejected_reason = NULL'],
     binds: [now()],
   })
+  await notify(c, [project.pm_id ?? project.owner_id], { type: 'milestone', title: `Ready to verify: ${milestone.title}`, body: `${project.name}. The contractor has submitted evidence.`, entityType: 'project', entityId: project.id })
   return c.json({ milestone: milestonePayload(updated) })
 })
 
 projects.post('/milestones/:id/verify', async (c) => {
-  const { milestone, relations } = await loadMilestone(c, c.req.param('id'))
+  const { milestone, project, relations } = await loadMilestone(c, c.req.param('id'))
   need(relations, 'pm', 'admin')
   assertCanMove(milestone, ['submitted'], 'under_review')
 
@@ -588,11 +599,12 @@ projects.post('/milestones/:id/verify', async (c) => {
     sets: ['verified_by = ?', 'verified_at = ?'],
     binds: [c.get('user').id, now()],
   })
+  await notify(c, [project.owner_id], { type: 'approval', title: `Ready for your approval: ${milestone.title}`, body: `${project.name}. The project manager has checked the evidence. Approving pays ${naira(milestone.amount_kobo)} from escrow.`, entityType: 'project', entityId: project.id })
   return c.json({ milestone: milestonePayload(updated) })
 })
 
 projects.post('/milestones/:id/reject', async (c) => {
-  const { milestone, relations } = await loadMilestone(c, c.req.param('id'))
+  const { milestone, project, relations } = await loadMilestone(c, c.req.param('id'))
   const { reason } = parse(z.object({ reason: z.string().trim().min(3, 'Say why.').max(1000) }), await jsonBody(c))
 
   // The project manager can reject at either review step; the client only once the PM has verified.
@@ -605,6 +617,7 @@ projects.post('/milestones/:id/reject', async (c) => {
     binds: [reason],
     details: { reason },
   })
+  await notify(c, [project.contractor_id, ...(isOwner ? [project.pm_id] : [])], { type: 'milestone', title: `Sent back: ${milestone.title}`, body: reason, entityType: 'project', entityId: project.id })
   return c.json({ milestone: milestonePayload(updated) })
 })
 
@@ -616,10 +629,13 @@ projects.post('/milestones/:id/approve', async (c) => {
   // A free milestone has nothing to pay. Everything else is approved AND paid from escrow in one transaction.
   if (milestone.amount_kobo === 0) {
     const updated = await moveMilestone(c, milestone, ['under_review'], 'approved', 'milestone.approve', { sets: ['approved_at = ?'], binds: [now()] })
+    await notify(c, [project.contractor_id, project.pm_id], { type: 'milestone', title: `Approved: ${milestone.title}`, body: project.name, entityType: 'project', entityId: project.id })
     return c.json({ milestone: milestonePayload(updated), release: { amountKobo: 0, feeKobo: 0, paidKobo: 0 } })
   }
 
   const release = await approveAndRelease(c, milestone, project)
+  await notify(c, [project.contractor_id], { type: 'payment', title: `Payment received: ${naira(release.paidKobo)}`, body: `${milestone.title} on ${project.name} was approved. The money is in your wallet.`, entityType: 'wallet' })
+  await notify(c, [project.pm_id], { type: 'milestone', title: `Approved and paid: ${milestone.title}`, body: project.name, entityType: 'project', entityId: project.id })
   const fresh = await first<MilestoneRow>(c.env.DB.prepare('SELECT * FROM milestones WHERE id = ?').bind(milestone.id))
   return c.json({ milestone: milestonePayload(fresh!), release })
 })
@@ -741,7 +757,7 @@ projects.get('/evidence/:id/file', async (c) => {
 })
 
 projects.patch('/evidence/:id/review', async (c) => {
-  const { evidence, milestone, relations } = await loadEvidence(c, c.req.param('id'))
+  const { evidence, milestone, project, relations } = await loadEvidence(c, c.req.param('id'))
   need(relations, 'pm', 'admin')
   if (milestone.status !== 'submitted') throw conflict('invalid_state', 'Evidence can be reviewed once the milestone has been submitted.')
   const body = parse(
@@ -766,6 +782,9 @@ projects.patch('/evidence/:id/review', async (c) => {
     ),
     auditStmt(c, c.get('user').id, `evidence.${body.status}`, 'evidence', evidence.id, { note: body.note }),
   ])
+  if (body.status === 'rejected') {
+    await notify(c, [project.contractor_id], { type: 'milestone', title: `Evidence rejected: ${evidence.title}`, body: body.note, entityType: 'project', entityId: project.id })
+  }
   const row = await first<EvidenceRow>(c.env.DB.prepare('SELECT * FROM evidence WHERE id = ?').bind(evidence.id))
   return c.json({ evidence: evidencePayload(row!) })
 })

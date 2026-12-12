@@ -23,6 +23,7 @@ import { Settings,
 import { roleLabels } from '@/config/navigation'
 import type { AppRole } from '@/config/roles'
 import { useAuth } from '@/context/AuthContext'
+import { NotificationBell } from '@/components/feedback/NotificationBell'
 import { InfoTip } from '@/components/ui/InfoTip'
 import type { HelpKey } from '@/config/helpText'
 import { useAppRoutes } from '@/config/appRoutes'
@@ -672,6 +673,8 @@ export function Topbar({
               className="mx-1 hidden h-7 w-px bg-gradient-to-b from-transparent via-line to-transparent sm:block"
             />
           )}
+
+          <NotificationBell />
 
           <AccountMenu />
         </div>

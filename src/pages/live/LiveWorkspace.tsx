@@ -21,6 +21,7 @@ import {
   ArrowRight,
   BadgeCheck,
   Banknote,
+  Bell,
   CheckCircle2,
   ClipboardCheck,
   FileText,
@@ -31,6 +32,7 @@ import {
   Upload,
   UserPlus,
   Wallet,
+  X,
   XCircle,
 } from 'lucide-react'
 
@@ -39,6 +41,7 @@ import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Modal } from '@/components/ui/Modal'
 import { FormField, SelectField, TextAreaField } from '@/components/forms/FormField'
+import { NOTIFICATIONS_CHANGED } from '@/components/feedback/NotificationBell'
 import { roleHomePath } from '@/config/roleUi'
 import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/context/ToastContext'
@@ -1804,6 +1807,133 @@ export function LiveAuditPage() {
               Newer
             </Button>
             <Button size="sm" variant="ghost" disabled={entries.length < AUDIT_PAGE_SIZE} onClick={() => setOffset(offset + AUDIT_PAGE_SIZE)}>
+              Older
+            </Button>
+          </div>
+        </Panel>
+      )}
+    </div>
+  )
+}
+
+/* =============================================================================
+ * NOTIFICATIONS
+ * ========================================================================== */
+
+interface AppNotification {
+  id: string
+  type: string
+  title: string
+  body: string | null
+  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | null
+  entityId: string | null
+  read: boolean
+  createdAt: string
+}
+const NOTIFICATIONS_PAGE_SIZE = 30
+
+function timeAgo(iso: string) {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`
+  const days = Math.round(hours / 24)
+  if (days < 30) return `${days} day${days === 1 ? '' : 's'} ago`
+  return new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+export function LiveNotificationsPage() {
+  const navigate = useNavigate()
+  const paths = usePaths()
+  const [onlyUnread, setOnlyUnread] = useState(false)
+  const [offset, setOffset] = useState(0)
+  const { busy, run } = useAction()
+
+  const { data, error, loading, reload } = useLoad(
+    () => apiClient.get<{ notifications: AppNotification[]; unreadCount: number }>('/notifications', { params: { unread: onlyUnread ? 'true' : undefined, limit: NOTIFICATIONS_PAGE_SIZE, offset } }),
+    [onlyUnread, offset],
+  )
+  const items = data?.notifications ?? []
+  const changed = () => {
+    reload()
+    window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED))
+  }
+
+  const linkFor = (item: AppNotification) => {
+    if (item.entityType === 'project' && item.entityId) return `${paths.projects}/${item.entityId}`
+    if (item.entityType === 'wallet' || item.entityType === 'payout') return paths.wallet
+    return null
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex gap-2">
+          <Button size="sm" variant={onlyUnread ? 'ghost' : 'secondary'} onClick={() => { setOffset(0); setOnlyUnread(false) }}>
+            All
+          </Button>
+          <Button size="sm" variant={onlyUnread ? 'secondary' : 'ghost'} onClick={() => { setOffset(0); setOnlyUnread(true) }}>
+            Unread{data && data.unreadCount > 0 ? ` (${data.unreadCount})` : ''}
+          </Button>
+        </div>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy || !data || data.unreadCount === 0}
+          onClick={() => run(async () => { await apiClient.patch('/notifications/read-all'); changed() })}
+        >
+          Mark all as read
+        </Button>
+      </div>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+      {data && items.length === 0 && (
+        <EmptyState icon={Bell} title={onlyUnread ? 'You are all caught up' : 'Nothing yet'} description="When something happens on your projects or your wallet, you will see it here." />
+      )}
+
+      {items.length > 0 && (
+        <Panel title="Your notifications">
+          <ul className="divide-y divide-line">
+            {items.map((item) => {
+              const link = linkFor(item)
+              return (
+                <li key={item.id} className="flex items-start gap-3 py-3">
+                  <span aria-hidden className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${item.read ? 'bg-transparent' : 'bg-teal'}`} />
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 text-left"
+                    onClick={() =>
+                      void run(async () => {
+                        if (!item.read) await apiClient.patch(`/notifications/${item.id}/read`)
+                        changed()
+                        if (link) navigate(link)
+                      })
+                    }
+                  >
+                    <p className={`text-sm ${item.read ? 'text-ink/70' : 'font-semibold text-ink'}`}>{item.title}</p>
+                    {item.body && <p className="mt-0.5 text-xs text-ink/55">{item.body}</p>}
+                    <p className="mt-1 text-[11px] text-ink/40">{timeAgo(item.createdAt)}</p>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    disabled={busy}
+                    className="shrink-0 text-ink/35 hover:text-ink"
+                    onClick={() => run(async () => { await apiClient.delete(`/notifications/${item.id}`); changed() })}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - NOTIFICATIONS_PAGE_SIZE))}>
+              Newer
+            </Button>
+            <Button size="sm" variant="ghost" disabled={items.length < NOTIFICATIONS_PAGE_SIZE} onClick={() => setOffset(offset + NOTIFICATIONS_PAGE_SIZE)}>
               Older
             </Button>
           </div>

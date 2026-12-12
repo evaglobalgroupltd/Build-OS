@@ -20,6 +20,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { admin } from './admin'
 import { auth } from './auth'
 import { ledger } from './ledger'
+import { notifications } from './notifications'
 import { MAX_FILE_BYTES, projects } from './projects'
 import { ApiError, type AppEnv, type Env } from './lib'
 
@@ -76,6 +77,7 @@ app.route('/api', auth)
 app.route('/api', admin)
 app.route('/api', projects)
 app.route('/api', ledger)
+app.route('/api', notifications)
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404))
 
