@@ -914,6 +914,91 @@ export async function approveAndRelease(c: Ctx, milestone: MilestoneRow, project
   return { amountKobo: milestone.amount_kobo, feeKobo: fee, paidKobo: paid }
 }
 
+/**
+ * Closes a dispute and moves the milestone's money, all in ONE transaction: the dispute is marked resolved, the
+ * milestone moves on, and a single balanced ledger entry pays the contractor and/or returns money to the client.
+ * Either every part happens or none does, and a second attempt can never pay again.
+ *
+ *   release  the contractor is paid the whole milestone (less the platform fee), as if the client had approved it
+ *   refund   the whole milestone amount goes back to the client's wallet; the milestone stays closed as "disputed"
+ *   split    contractorBps of the amount is paid to the contractor (less fee), the rest goes back to the client
+ *   dismiss  no money moves; the milestone returns to where it was and the client can approve or reject as normal
+ */
+export interface DisputeSettlement {
+  disputeId: string
+  outcome: 'release' | 'refund' | 'split' | 'dismiss'
+  note: string
+  contractorBps: number | null
+  /** The milestone's status before the dispute, restored on "dismiss". */
+  restoreStatus: MilestoneRow['status']
+}
+
+export async function settleDispute(c: Ctx, milestone: MilestoneRow, project: ProjectRow, s: DisputeSettlement) {
+  const actor = c.get('user').id
+  const amount = milestone.amount_kobo
+  let pay = 0
+  let refund = 0
+  if (s.outcome === 'release') pay = amount
+  else if (s.outcome === 'refund') refund = amount
+  else if (s.outcome === 'split') {
+    pay = Math.floor((amount * (s.contractorBps ?? 0)) / 10_000)
+    refund = amount - pay
+  }
+  const fee = pay > 0 ? feeFor(pay, feeBps(c.env)) : 0
+  if (pay > 0 && !project.contractor_id) throw conflict('no_contractor', 'This project has no contractor to pay.')
+
+  const finalStatus = s.outcome === 'dismiss' ? s.restoreStatus : s.outcome === 'refund' ? 'disputed' : 'approved'
+  const stamp = now()
+  const statements = [
+    c.env.DB.prepare(
+      `UPDATE disputes SET status = 'resolved', resolution = ?, resolution_note = ?, contractor_bps = ?, pay_kobo = ?, refund_kobo = ?,
+              resolved_by = ?, resolved_at = ?, updated_at = ? WHERE id = ? AND status = 'open'`,
+    ).bind(s.outcome, s.note, s.outcome === 'split' ? s.contractorBps : null, s.outcome === 'dismiss' ? null : pay, s.outcome === 'dismiss' ? null : refund, actor, stamp, stamp, s.disputeId),
+    c.env.DB.prepare(
+      `UPDATE milestones SET status = ?, ${finalStatus === 'approved' ? 'approved_at = ?, ' : ''}updated_at = ? WHERE id = ? AND status = 'disputed' AND changes() > 0`,
+    ).bind(...(finalStatus === 'approved' ? [finalStatus, stamp, stamp, milestone.id] : [finalStatus, stamp, milestone.id])),
+  ]
+
+  if (s.outcome !== 'dismiss' && amount > 0) {
+    const escrowId = await ensureEscrow(c, project.id)
+    const balance = await balanceOf(c, escrowId)
+    if (balance < amount) {
+      throw new ApiError(409, 'escrow_underfunded', 'The project escrow does not hold enough to settle this dispute.', { balanceKobo: balance, neededKobo: amount, shortfallKobo: amount - balance })
+    }
+    const lines: Line[] = [{ accountId: escrowId, amountKobo: -amount }]
+    if (pay - fee > 0) lines.push({ accountId: await ensureWallet(c, project.contractor_id!), amountKobo: pay - fee })
+    if (fee > 0) lines.push({ accountId: SYS_FEES, amountKobo: fee })
+    if (refund > 0) lines.push({ accountId: await ensureWallet(c, project.owner_id), amountKobo: refund })
+    const entry = entryStatements(
+      c,
+      {
+        kind: pay === 0 ? 'escrow_refund' : 'milestone_release',
+        key: `dispute:${s.disputeId}`,
+        userId: actor,
+        projectId: project.id,
+        milestoneId: milestone.id,
+        description: `Dispute resolved (${s.outcome}): ${milestone.title}`,
+      },
+      lines,
+      true, // only if the milestone really moved just above
+    )
+    statements.push(...entry.statements)
+  }
+  statements.push(auditStmt(c, actor, 'dispute.resolve', 'dispute', s.disputeId, { outcome: s.outcome, payKobo: pay, feeKobo: fee, refundKobo: refund, note: s.note }, true))
+
+  let results
+  try {
+    results = await c.env.DB.batch(statements)
+  } catch (error) {
+    if (isDuplicateKey(error)) throw conflict('already_resolved', 'This dispute has already been settled.')
+    translateLedgerError(error)
+  }
+  if (results[0]!.meta.changes !== 1 || results[1]!.meta.changes !== 1) {
+    throw conflict('already_resolved', 'This dispute was just settled by someone else. Reload to see the result.')
+  }
+  return { payKobo: pay, feeKobo: fee, paidKobo: pay - fee, refundKobo: refund }
+}
+
 /* ----------------------------------------------------------------- admin */
 
 ledger.get('/admin/ledger/summary', requireAuth, requireRole('admin'), async (c) => {

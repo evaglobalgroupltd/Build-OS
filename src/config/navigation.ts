@@ -369,6 +369,12 @@ export const navByRole: Record<UserRole, NavItem[]> = {
     },
 
     {
+      label: 'Disputes',
+      path: '/app/pm/disputes',
+      icon: 'Scale',
+    },
+
+    {
       label: 'Reports',
       path: '/app/pm/reports',
       icon: 'FileBarChart',

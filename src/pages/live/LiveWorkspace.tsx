@@ -257,10 +257,10 @@ const Loading = ({ what = 'Loading…' }: { what?: string }) => (
 )
 
 /** Modal that asks for a reason (rejecting, sending back). */
-function ReasonModal({ title, label, confirm, onClose, onSubmit }: { title: string; label: string; confirm: string; onClose: () => void; onSubmit: (reason: string) => Promise<boolean> }) {
+function ReasonModal({ title, label, confirm, onClose, onSubmit, minLength = 3, placeholder = 'Be specific so they can fix it.' }: { title: string; label: string; confirm: string; onClose: () => void; onSubmit: (reason: string) => Promise<boolean>; minLength?: number; placeholder?: string }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
-  const valid = reason.trim().length >= 3
+  const valid = reason.trim().length >= minLength
   return (
     <Modal title={title} onClose={onClose}>
       <form
@@ -273,7 +273,7 @@ function ReasonModal({ title, label, confirm, onClose, onSubmit }: { title: stri
           setBusy(false)
         }}
       >
-        <TextAreaField label={label} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Be specific so they can fix it." autoFocus />
+        <TextAreaField label={label} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={placeholder} autoFocus />
         <div className="flex justify-end gap-3">
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
@@ -571,6 +571,7 @@ export function LiveProjectPage() {
               <MilestoneCard
                 key={milestone.id}
                 milestone={milestone}
+                projectId={projectId}
                 relations={relations}
                 escrow={escrow.data ?? null}
                 onChanged={refreshAll}
@@ -841,12 +842,14 @@ function AddEvidenceModal({ milestoneId, onClose, onDone }: { milestoneId: strin
 
 function MilestoneCard({
   milestone,
+  projectId,
   relations,
   escrow,
   onChanged,
   onFund,
 }: {
   milestone: Milestone
+  projectId: string
   relations: string[]
   escrow: Escrow | null
   onChanged: () => void
@@ -862,6 +865,14 @@ function MilestoneCard({
   const [adding, setAdding] = useState(false)
   const [reasonFor, setReasonFor] = useState<null | { evidenceId?: string }>(null)
   const [fundHint, setFundHint] = useState<string | null>(null)
+  const [disputing, setDisputing] = useState(false)
+  const paths = usePaths()
+  const canDispute = (isOwner || relations.includes('contractor')) && ['submitted', 'under_review', 'rejected'].includes(milestone.status)
+  // A disputed milestone points to its dispute, and says how it ended once it is decided.
+  const caseFile = useLoad(
+    () => (milestone.status === 'disputed' ? apiClient.get<{ disputes: DisputeSummary[] }>(`/projects/${projectId}/disputes`).then((r) => r.disputes.find((d) => d.milestoneId === milestone.id) ?? null) : Promise.resolve(null)),
+    [milestone.id, milestone.status, projectId],
+  )
 
   const showEvidence = milestone.status !== 'pending'
   const evidence = useLoad(
@@ -1022,6 +1033,37 @@ function MilestoneCard({
       </div>
       {(isOwner || isAdmin) && milestone.status === 'under_review' && escrow && escrow.balanceKobo < milestone.amountKobo && (
         <p className="mt-2 text-xs text-ink/50">Escrow holds {formatKobo(escrow.balanceKobo)}, so this payment needs more funding first.</p>
+      )}
+
+      {canDispute && (
+        <p className="mt-3 text-xs text-ink/50">
+          Not happy with how this is going?{' '}
+          <button type="button" className="font-semibold text-ink underline underline-offset-2" onClick={() => setDisputing(true)}>
+            Raise a dispute
+          </button>
+        </p>
+      )}
+      {milestone.status === 'disputed' && (
+        <p className="mt-3 rounded-lg bg-brick/5 px-3 py-2 text-xs text-brick">
+          {caseFile.data?.status === 'resolved' ? 'This milestone was closed by a dispute decision.' : 'This milestone is in dispute. Payment is paused until an admin decides.'}{' '}
+          {caseFile.data && (
+            <Link to={`${paths.base}/disputes/${caseFile.data.id}`} className="font-semibold underline underline-offset-2">
+              View the dispute
+            </Link>
+          )}
+        </p>
+      )}
+
+      {disputing && (
+        <ReasonModal
+          title="Raise a dispute"
+          label="What is the problem?"
+          confirm="Raise dispute"
+          minLength={10}
+          placeholder="Explain what went wrong, in a few sentences. An admin will review it."
+          onClose={() => setDisputing(false)}
+          onSubmit={(reason) => run(async () => { await apiClient.post(`/milestones/${milestone.id}/disputes`, { reason }); onChanged() }, 'Dispute raised. Payment for this milestone is paused.')}
+        />
       )}
 
       {adding && <AddEvidenceModal milestoneId={milestone.id} onClose={() => setAdding(false)} onDone={() => { onChanged(); evidence.reload() }} />}
@@ -1940,5 +1982,271 @@ export function LiveNotificationsPage() {
         </Panel>
       )}
     </div>
+  )
+}
+
+/* =============================================================================
+ * DISPUTES
+ * ========================================================================== */
+
+interface DisputeSummary {
+  id: string
+  projectId: string
+  projectName: string
+  milestoneId: string
+  milestoneTitle: string
+  amountKobo: number
+  raisedBy: { id: string; fullName: string; role: 'owner' | 'contractor' }
+  reason: string
+  status: 'open' | 'resolved'
+  resolution: 'release' | 'refund' | 'split' | 'dismiss' | null
+  resolutionNote: string | null
+  contractorBps: number | null
+  payKobo: number | null
+  refundKobo: number | null
+  createdAt: string
+  resolvedAt: string | null
+}
+
+interface DisputeMessage {
+  id: string
+  authorId: string
+  authorName: string
+  authorRole: string
+  body: string
+  createdAt: string
+}
+
+const RESOLUTION_LABEL: Record<string, string> = {
+  release: 'Paid to the contractor',
+  refund: 'Refunded to the client',
+  split: 'Split between both',
+  dismiss: 'Dismissed',
+}
+
+function outcomeLine(d: DisputeSummary) {
+  if (d.status !== 'resolved' || !d.resolution) return null
+  if (d.resolution === 'release') return `The contractor was paid ${formatKobo(d.payKobo ?? 0)}.`
+  if (d.resolution === 'refund') return `${formatKobo(d.refundKobo ?? 0)} was returned to the client.`
+  if (d.resolution === 'split') return `${formatKobo(d.payKobo ?? 0)} went to the contractor and ${formatKobo(d.refundKobo ?? 0)} back to the client.`
+  return 'No money moved. The milestone went back to where it was.'
+}
+
+export function LiveDisputesPage() {
+  const paths = usePaths()
+  const [status, setStatus] = useState<'' | 'open' | 'resolved'>('')
+  const [offset, setOffset] = useState(0)
+  const { data, error, loading, reload } = useLoad(
+    () => apiClient.get<{ disputes: DisputeSummary[] }>('/disputes', { params: { status, limit: 25, offset } }).then((r) => r.disputes),
+    [status, offset],
+  )
+  const items = data ?? []
+
+  return (
+    <div className="space-y-5">
+      <div className="flex gap-2">
+        {(['', 'open', 'resolved'] as const).map((value) => (
+          <Button key={value || 'all'} size="sm" variant={status === value ? 'secondary' : 'ghost'} onClick={() => { setOffset(0); setStatus(value) }}>
+            {value === '' ? 'All' : value === 'open' ? 'Open' : 'Decided'}
+          </Button>
+        ))}
+      </div>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+      {data && items.length === 0 && (
+        <EmptyState icon={ShieldCheck} title="No disputes" description="If you and the other side disagree about a milestone, you can raise a dispute from that milestone on the project page." />
+      )}
+
+      {items.length > 0 && (
+        <Panel title="Disputes">
+          <ul className="divide-y divide-line">
+            {items.map((item) => (
+              <li key={item.id}>
+                <Link to={`${paths.base}/disputes/${item.id}`} className="flex flex-wrap items-center justify-between gap-3 py-3 hover:bg-paper/60">
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-ink">{item.milestoneTitle}</span>
+                    <span className="block truncate text-xs text-ink/50">
+                      {item.projectName} · {formatKobo(item.amountKobo)} · raised by {item.raisedBy.fullName}
+                    </span>
+                  </span>
+                  <Badge tone={item.status === 'open' ? 'amber' : 'teal'}>{item.status === 'open' ? 'Open' : RESOLUTION_LABEL[item.resolution ?? ''] ?? 'Decided'}</Badge>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 25))}>
+              Newer
+            </Button>
+            <Button size="sm" variant="ghost" disabled={items.length < 25} onClick={() => setOffset(offset + 25)}>
+              Older
+            </Button>
+          </div>
+        </Panel>
+      )}
+    </div>
+  )
+}
+
+export function LiveDisputePage() {
+  const { disputeId = '' } = useParams()
+  const { user: me, role } = useAuth()
+  const paths = usePaths()
+  const [text, setText] = useState('')
+  const [deciding, setDeciding] = useState(false)
+  const { busy, run } = useAction()
+  const { data, error, loading, reload } = useLoad(
+    () => apiClient.get<{ dispute: DisputeSummary; messages: DisputeMessage[] }>(`/disputes/${disputeId}`),
+    [disputeId],
+  )
+
+  if (error && !data) return <LoadError message={error} onRetry={reload} />
+  if (loading && !data) return <Loading />
+  if (!data) return null
+  const { dispute, messages } = data
+  const isAdmin = role === 'admin'
+  const outcome = outcomeLine(dispute)
+
+  return (
+    <div className="space-y-5">
+      <Link to={`${paths.base}/disputes`} className="text-sm text-ink/60 hover:text-ink">
+        ← All disputes
+      </Link>
+
+      <Panel title={dispute.milestoneTitle}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={dispute.status === 'open' ? 'amber' : 'teal'}>{dispute.status === 'open' ? 'Open' : 'Decided'}</Badge>
+          <span className="text-sm text-ink/60">
+            {dispute.projectName} · {formatKobo(dispute.amountKobo)} in question
+          </span>
+        </div>
+        <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink/40">
+          Raised by {dispute.raisedBy.fullName} ({dispute.raisedBy.role === 'owner' ? 'client' : 'contractor'}) · {timeAgo(dispute.createdAt)}
+        </p>
+        <p className="mt-1 whitespace-pre-wrap text-sm text-ink">{dispute.reason}</p>
+        <p className="mt-3 text-sm">
+          <Link to={`${paths.projects}/${dispute.projectId}`} className="font-semibold text-ink underline underline-offset-2">
+            Open the project
+          </Link>
+        </p>
+      </Panel>
+
+      {outcome && (
+        <Panel title={`Decision: ${RESOLUTION_LABEL[dispute.resolution ?? ''] ?? 'Decided'}`}>
+          <p className="text-sm text-ink">{outcome}</p>
+          {dispute.resolutionNote && <p className="mt-2 whitespace-pre-wrap text-sm text-ink/70">{dispute.resolutionNote}</p>}
+        </Panel>
+      )}
+
+      <Panel title="Discussion">
+        {messages.length === 0 ? (
+          <p className="text-sm text-ink/50">No messages yet.{dispute.status === 'open' ? ' Explain your side so the admin has what they need to decide.' : ''}</p>
+        ) : (
+          <ul className="space-y-3">
+            {messages.map((message) => (
+              <li key={message.id} className={`rounded-lg px-3 py-2 ${message.authorId === me.id ? 'bg-teal/10' : 'bg-paper'}`}>
+                <p className="text-xs text-ink/50">
+                  <span className="font-semibold text-ink">{message.authorName}</span>
+                  {message.authorRole === 'admin' ? ' (admin)' : ''} · {timeAgo(message.createdAt)}
+                </p>
+                <p className="mt-0.5 whitespace-pre-wrap text-sm text-ink">{message.body}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {dispute.status === 'open' && (
+          <form
+            className="mt-4 space-y-3"
+            onSubmit={async (event) => {
+              event.preventDefault()
+              if (!text.trim()) return
+              const ok = await run(async () => { await apiClient.post(`/disputes/${dispute.id}/messages`, { body: text.trim() }); reload() })
+              if (ok) setText('')
+            }}
+          >
+            <TextAreaField label="Add a message" value={text} onChange={(e) => setText(e.target.value)} placeholder="Say what happened, or answer the other side." />
+            <div className="flex justify-end">
+              <Button type="submit" disabled={busy || !text.trim()}>
+                Send
+              </Button>
+            </div>
+          </form>
+        )}
+      </Panel>
+
+      {isAdmin && dispute.status === 'open' && (
+        <div className="flex justify-end">
+          <Button onClick={() => setDeciding(true)}>Decide this dispute</Button>
+        </div>
+      )}
+      {deciding && <DecideDisputeModal dispute={dispute} onClose={() => setDeciding(false)} onDone={reload} />}
+    </div>
+  )
+}
+
+function DecideDisputeModal({ dispute, onClose, onDone }: { dispute: DisputeSummary; onClose: () => void; onDone: () => void }) {
+  const [outcome, setOutcome] = useState<'release' | 'refund' | 'split' | 'dismiss'>('release')
+  const [percent, setPercent] = useState('50')
+  const [note, setNote] = useState('')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+
+  const share = Number(percent)
+  const shareOk = Number.isFinite(share) && share > 0 && share < 100
+  const errors = {
+    note: note.trim().length >= 3 ? undefined : 'Explain your decision. Both sides will see it.',
+    percent: outcome !== 'split' || shareOk ? undefined : 'Enter a share between 1 and 99.',
+  }
+  const preview =
+    outcome === 'release'
+      ? `The contractor is paid the whole ${formatKobo(dispute.amountKobo)} (less any platform fee).`
+      : outcome === 'refund'
+        ? `${formatKobo(dispute.amountKobo)} goes back to the client, and this milestone is closed.`
+        : outcome === 'split'
+          ? shareOk
+            ? `The contractor gets ${formatKobo(Math.floor((dispute.amountKobo * Math.round(share * 100)) / 10_000))} (less any fee); ${formatKobo(dispute.amountKobo - Math.floor((dispute.amountKobo * Math.round(share * 100)) / 10_000))} goes back to the client.`
+            : ''
+          : 'No money moves. The milestone goes back to where it was, and the client decides as usual.'
+
+  return (
+    <Modal title="Decide this dispute" subtitle="This moves money and cannot be undone. Both sides will be told." onClose={onClose}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setTouched(true)
+          if (errors.note || errors.percent) return
+          const ok = await run(
+            () => apiClient.post(`/disputes/${dispute.id}/resolve`, { outcome, note: note.trim(), ...(outcome === 'split' ? { contractorBps: Math.round(share * 100) } : {}) }),
+            'Dispute decided',
+          )
+          if (ok) {
+            onDone()
+            onClose()
+          }
+        }}
+      >
+        <SelectField label="Decision" value={outcome} onChange={(e) => setOutcome(e.target.value as typeof outcome)}>
+          <option value="release">Pay the contractor in full</option>
+          <option value="refund">Refund the client in full</option>
+          <option value="split">Split the money</option>
+          <option value="dismiss">Dismiss (no money moves)</option>
+        </SelectField>
+        {outcome === 'split' && <FormField label="Contractor's share (%)" type="number" value={percent} onChange={(e) => setPercent(e.target.value)} error={touched ? errors.percent : undefined} />}
+        {preview && <p className="rounded-lg bg-paper px-3 py-2 text-sm text-ink/70">{preview}</p>}
+        <TextAreaField label="Reason for your decision" value={note} onChange={(e) => setNote(e.target.value)} error={touched ? errors.note : undefined} />
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="danger" disabled={busy}>
+            {busy ? 'Deciding…' : 'Confirm decision'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
   )
 }

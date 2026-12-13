@@ -12,7 +12,7 @@ import {
 } from '@/app/roleHubs'
 import { projects } from '@/data/mockData'
 import { isLive } from '@/lib/api'
-import { LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveDisputePage, LiveDisputesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import type { Project } from '@/modules/projects/types'
 
 import {
@@ -249,16 +249,23 @@ export const clientHubRoutes = (
     </Route>
 
     {/* ---------------- Disputes ---------------- */}
-    <Route path="/app/client/disputes" element={<HubLayout title="Disputes" tabs={disputeTabs} />}>
-      <Route index element={<DisputeList />} />
-      <Route path="new" element={<CreateDispute />} />
-      <Route path=":disputeId" element={<CaseLayout base="/app/client" />}>
-        <Route index element={<DisputeDetails />} />
-        <Route path="evidence" element={<DisputeEvidence />} />
-        <Route path="responses" element={<DisputeResponses />} />
-        <Route path="resolution" element={<DisputeResolution />} />
+    {isLive ? (
+      <>
+        <Route path="/app/client/disputes" element={<ModulePage title="Disputes"><LiveDisputesPage /></ModulePage>} />
+        <Route path="/app/client/disputes/:disputeId" element={<ModulePage title="Dispute"><LiveDisputePage /></ModulePage>} />
+      </>
+    ) : (
+      <Route path="/app/client/disputes" element={<HubLayout title="Disputes" tabs={disputeTabs} />}>
+        <Route index element={<DisputeList />} />
+        <Route path="new" element={<CreateDispute />} />
+        <Route path=":disputeId" element={<CaseLayout base="/app/client" />}>
+          <Route index element={<DisputeDetails />} />
+          <Route path="evidence" element={<DisputeEvidence />} />
+          <Route path="responses" element={<DisputeResponses />} />
+          <Route path="resolution" element={<DisputeResolution />} />
+        </Route>
       </Route>
-    </Route>
+    )}
 
     {/* ---------------- Property Passport ---------------- */}
     <Route path="/app/client/passport" element={<HubLayout title="Property Passport" tabs={passportTabs} />}>

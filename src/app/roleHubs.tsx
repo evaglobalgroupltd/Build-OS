@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveLedgerPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveDisputePage, LiveDisputesPage, LiveLedgerPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -219,6 +219,15 @@ const disputesRoutes = (base: string) => {
     { label: 'All disputes', to: `${base}/disputes`, end: true },
     { label: 'Raise a dispute', to: `${base}/disputes/new` },
   ]
+
+  if (isLive) {
+    return (
+      <>
+        <Route path={`${base}/disputes`} element={<ModulePage title="Disputes"><LiveDisputesPage /></ModulePage>} />
+        <Route path={`${base}/disputes/:disputeId`} element={<ModulePage title="Dispute"><LiveDisputePage /></ModulePage>} />
+      </>
+    )
+  }
 
   return (
     <Route path={`${base}/disputes`} element={<HubLayout title="Disputes" tabs={tabs} />}>
@@ -585,6 +594,7 @@ const PM = '/app/pm'
 export const pmRoutes = (
   <>
     <Route path={PM} element={<ProjectManagerDashboard />} />
+    {disputesRoutes(PM)}
 
     <Route
       path={`${PM}/projects`}
