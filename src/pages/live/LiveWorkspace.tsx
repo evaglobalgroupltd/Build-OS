@@ -1867,7 +1867,7 @@ interface AppNotification {
   type: string
   title: string
   body: string | null
-  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | null
+  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | null
   entityId: string | null
   read: boolean
   createdAt: string
@@ -1905,6 +1905,8 @@ export function LiveNotificationsPage() {
   const linkFor = (item: AppNotification) => {
     if (item.entityType === 'project' && item.entityId) return `${paths.projects}/${item.entityId}`
     if (item.entityType === 'wallet' || item.entityType === 'payout') return paths.wallet
+    if (item.entityType === 'dispute' && item.entityId) return `${paths.base}/disputes/${item.entityId}`
+    if (item.entityType === 'verification') return `${paths.base}/verification`
     return null
   }
 
@@ -2247,6 +2249,318 @@ function DecideDisputeModal({ dispute, onClose, onDone }: { dispute: DisputeSumm
           </Button>
         </div>
       </form>
+    </Modal>
+  )
+}
+
+/* =============================================================================
+ * VERIFICATION (KYC)
+ * ========================================================================== */
+
+interface VerificationDoc {
+  docType: string
+  label: string
+  fileType: string
+  fileSize: number
+  status: 'uploaded' | 'approved' | 'rejected'
+  updatedAt: string
+}
+interface VerificationRequirement {
+  key: string
+  label: string
+  required: boolean
+  accepts: string[]
+  acceptsLabels: { docType: string; label: string }[]
+}
+interface VerificationOverview {
+  status: string
+  note: string | null
+  submittedAt: string | null
+  canEdit: boolean
+  canSubmit: boolean
+  requirements: VerificationRequirement[]
+  missing: string[]
+  documents: VerificationDoc[]
+  person?: { id: string; fullName: string; email: string; role: string }
+}
+
+const VERIFICATION_TONE: Record<string, 'neutral' | 'amber' | 'teal' | 'brick'> = {
+  unverified: 'neutral',
+  pending: 'amber',
+  verified: 'teal',
+  rejected: 'brick',
+  resubmission_required: 'amber',
+}
+const VERIFICATION_HELP: Record<string, string> = {
+  unverified: 'Upload your documents and send them for review. Verified accounts can withdraw money.',
+  pending: 'Your documents are with our team. This usually takes a short while, and you will be told here when it is done.',
+  verified: 'Your account is verified. Thank you.',
+  rejected: 'Your documents were not approved. Read the note below, fix the problem and send them again.',
+  resubmission_required: 'We need a little more from you. Read the note below, update your documents and send them again.',
+}
+
+const DOC_ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf'
+const MAX_DOC = 10 * 1024 * 1024
+
+/** Opens a private document in a new tab. The file needs the person's login, so it is fetched, not linked. */
+async function openPrivateFile(path: string) {
+  try {
+    const blob = await apiClient.get<Blob>(path, { responseType: 'blob' })
+    window.open(URL.createObjectURL(blob), '_blank', 'noopener')
+  } catch (error) {
+    toast.error('Could not open the document', errorMessage(error))
+  }
+}
+
+export function LiveVerificationPage() {
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<VerificationOverview>('/verification'), [])
+  const { busy, run } = useAction()
+  const [chosen, setChosen] = useState<Record<string, string>>({})
+  const [problem, setProblem] = useState<string | null>(null)
+
+  if (error && !data) return <LoadError message={error} onRetry={reload} />
+  if (loading && !data) return <Loading />
+  if (!data) return null
+
+  if (data.requirements.length === 0) {
+    return <EmptyState icon={ShieldCheck} title="Nothing to verify" description="Admin accounts do not need to be verified." />
+  }
+
+  const have = (type: string) => data.documents.find((d) => d.docType === type)
+  const upload = async (docType: string, file: File | undefined) => {
+    setProblem(null)
+    if (!file) return
+    if (file.size > MAX_DOC) return setProblem('That file is larger than 10 MB.')
+    await run(async () => {
+      await apiClient.putFile(`/verification/documents/${docType}`, file)
+      reload()
+    }, 'Document uploaded')
+  }
+
+  return (
+    <div className="space-y-5">
+      <Panel title="Your verification">
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge tone={VERIFICATION_TONE[data.status] ?? 'neutral'} dot>
+            {VERIFICATION_LABEL[data.status] ?? data.status}
+          </Badge>
+          <p className="text-sm text-ink/60">{VERIFICATION_HELP[data.status]}</p>
+        </div>
+        {data.note && (
+          <p className="mt-3 rounded-lg bg-brick/5 px-3 py-2 text-sm text-brick">
+            <span className="font-semibold">From our team:</span> {data.note}
+          </p>
+        )}
+      </Panel>
+
+      <Panel title="Documents">
+        <ul className="divide-y divide-line">
+          {data.requirements.map((req) => {
+            const type = chosen[req.key] ?? req.accepts.find(have) ?? req.accepts[0]!
+            const current = have(type)
+            return (
+              <li key={req.key} className="py-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-ink">
+                      {req.label} {!req.required && <span className="text-xs font-normal text-ink/45">(optional)</span>}
+                    </p>
+                    {req.accepts.length > 1 && (
+                      <div className="mt-2 max-w-xs">
+                        <SelectField label="Which document?" value={type} disabled={!data.canEdit} onChange={(e) => setChosen({ ...chosen, [req.key]: e.target.value })}>
+                          {req.acceptsLabels.map((option) => (
+                            <option key={option.docType} value={option.docType}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </SelectField>
+                      </div>
+                    )}
+                    {current ? (
+                      <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink/60">
+                        <CheckCircle2 className="h-4 w-4 text-teal" aria-hidden />
+                        Uploaded ({Math.max(1, Math.round(current.fileSize / 1024))} KB)
+                        <Badge tone={current.status === 'approved' ? 'teal' : current.status === 'rejected' ? 'brick' : 'neutral'}>
+                          {current.status === 'approved' ? 'Approved' : current.status === 'rejected' ? 'Not approved' : 'Waiting'}
+                        </Badge>
+                      </p>
+                    ) : (
+                      <p className="mt-2 text-xs text-ink/45">{req.required ? 'Not uploaded yet' : 'Not uploaded'}</p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {current && (
+                      <Button size="sm" variant="secondary" onClick={() => openPrivateFile(`/verification/documents/${type}/file`)}>
+                        View
+                      </Button>
+                    )}
+                    {data.canEdit && (
+                      <>
+                        <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-paper ${busy ? 'pointer-events-none opacity-50' : ''}`}>
+                          <Upload className="h-3.5 w-3.5" />
+                          {current ? 'Replace' : 'Upload'}
+                          <input type="file" accept={DOC_ACCEPT} className="sr-only" onChange={(e) => { void upload(type, e.target.files?.[0]); e.target.value = '' }} />
+                        </label>
+                        {current && (
+                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(async () => { await apiClient.delete(`/verification/documents/${type}`); reload() }, 'Document removed')}>
+                            Remove
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+        {problem && <p role="alert" className="mt-2 text-sm text-brick">{problem}</p>}
+        <p className="mt-3 text-xs text-ink/45">JPG, PNG, WebP or PDF, up to 10 MB each. Your documents are private: only you and our verification team can open them.</p>
+
+        {data.canEdit && (
+          <div className="mt-4 flex justify-end">
+            <Button disabled={busy || !data.canSubmit} title={data.canSubmit ? undefined : 'Upload the required documents first'} onClick={() => run(async () => { await apiClient.post('/verification/submit'); reload() }, 'Sent for review')}>
+              Send for review
+            </Button>
+          </div>
+        )}
+      </Panel>
+    </div>
+  )
+}
+
+interface QueuePerson {
+  id: string
+  fullName: string
+  email: string
+  role: string
+  status: string
+  submittedAt: string | null
+  documents: number
+}
+
+export function LiveVerificationQueuePage() {
+  const [status, setStatus] = useState('pending')
+  const [offset, setOffset] = useState(0)
+  const [reviewing, setReviewing] = useState<string | null>(null)
+  const { data, error, loading, reload } = useLoad(
+    () => apiClient.get<{ people: QueuePerson[] }>('/admin/verification', { params: { status, limit: 25, offset } }).then((r) => r.people),
+    [status, offset],
+  )
+  const people = data ?? []
+
+  return (
+    <div className="space-y-5">
+      <SelectField label="Show" value={status} onChange={(e) => { setOffset(0); setStatus(e.target.value) }}>
+        {['pending', 'resubmission_required', 'rejected', 'verified', 'unverified'].map((value) => (
+          <option key={value} value={value}>
+            {VERIFICATION_LABEL[value]}
+          </option>
+        ))}
+      </SelectField>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+      {data && people.length === 0 && <EmptyState icon={BadgeCheck} title={status === 'pending' ? 'Nothing to review' : 'No one here'} description={status === 'pending' ? 'New submissions will appear here and in your notifications.' : 'No accounts have this status.'} />}
+
+      {people.length > 0 && (
+        <Panel title={VERIFICATION_LABEL[status] ?? status}>
+          <ul className="divide-y divide-line">
+            {people.map((person) => (
+              <li key={person.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-ink">{person.fullName}</p>
+                  <p className="truncate text-xs text-ink/50">
+                    {person.email} · {ROLE_LABEL[person.role] ?? person.role} · {person.documents} document{person.documents === 1 ? '' : 's'}
+                    {person.submittedAt ? ` · sent ${timeAgo(person.submittedAt)}` : ''}
+                  </p>
+                </div>
+                <Button size="sm" onClick={() => setReviewing(person.id)}>
+                  {status === 'pending' ? 'Review' : 'Open'}
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 25))}>
+              Previous
+            </Button>
+            <Button size="sm" variant="ghost" disabled={people.length < 25} onClick={() => setOffset(offset + 25)}>
+              Next
+            </Button>
+          </div>
+        </Panel>
+      )}
+
+      {reviewing && <ReviewVerificationModal userId={reviewing} onClose={() => setReviewing(null)} onDone={reload} />}
+    </div>
+  )
+}
+
+function ReviewVerificationModal({ userId, onClose, onDone }: { userId: string; onClose: () => void; onDone: () => void }) {
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<VerificationOverview>(`/admin/verification/${userId}`), [userId])
+  const [note, setNote] = useState('')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+
+  const decide = async (decision: 'approve' | 'reject' | 'request_changes') => {
+    setTouched(true)
+    if (decision !== 'approve' && note.trim().length < 3) return
+    const ok = await run(
+      () => apiClient.post(`/admin/verification/${userId}/decision`, { decision, ...(note.trim() ? { note: note.trim() } : {}) }),
+      decision === 'approve' ? 'Approved. The person is now verified.' : 'Decision sent to the person',
+    )
+    if (ok) {
+      onDone()
+      onClose()
+    }
+  }
+
+  return (
+    <Modal title={data?.person?.fullName ?? 'Verification'} subtitle={data?.person ? `${data.person.email} · ${ROLE_LABEL[data.person.role] ?? data.person.role}` : undefined} onClose={onClose}>
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && <Loading />}
+      {data && (
+        <div className="space-y-4">
+          <Badge tone={VERIFICATION_TONE[data.status] ?? 'neutral'} dot>
+            {VERIFICATION_LABEL[data.status] ?? data.status}
+          </Badge>
+
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {data.documents.length === 0 && <li className="px-3 py-3 text-sm text-ink/50">No documents uploaded.</li>}
+            {data.documents.map((doc) => (
+              <li key={doc.docType} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                <span className="min-w-0 truncate text-sm text-ink">{doc.label}</span>
+                <Button size="sm" variant="secondary" onClick={() => openPrivateFile(`/admin/verification/${userId}/documents/${doc.docType}/file`)}>
+                  View
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-ink/45">Opening a document is recorded in the audit log.</p>
+
+          {data.missing.length > 0 && <p className="rounded-lg bg-amber/10 px-3 py-2 text-xs text-ink/70">Still missing: {data.requirements.filter((r) => data.missing.includes(r.key)).map((r) => r.label).join('; ')}.</p>}
+
+          {data.status === 'pending' ? (
+            <>
+              <TextAreaField label="Note to the person (required to reject or ask for changes)" value={note} onChange={(e) => setNote(e.target.value)} error={touched && note.trim().length < 3 ? 'Tell them what is wrong, so they can fix it.' : undefined} />
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="ghost" disabled={busy} onClick={() => decide('request_changes')}>
+                  Ask for changes
+                </Button>
+                <Button variant="danger" disabled={busy} onClick={() => decide('reject')}>
+                  Reject
+                </Button>
+                <Button disabled={busy} onClick={() => decide('approve')}>
+                  Approve
+                </Button>
+              </div>
+            </>
+          ) : (
+            data.note && <p className="text-sm text-ink/60">Last note: {data.note}</p>
+          )}
+        </div>
+      )}
     </Modal>
   )
 }

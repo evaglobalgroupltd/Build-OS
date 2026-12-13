@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveDisputePage, LiveDisputesPage, LiveLedgerPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveDisputePage, LiveDisputesPage, LiveLedgerPage, LiveNotificationsPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -286,16 +286,19 @@ export const bidsRoutes = (base: string) => (
 )
 
 /** Identity & business verification (not for admin, who runs the queue instead). */
-export const verificationRoutes = (base: string) => (
-  <Route
-    path={`${base}/verification`}
-    element={<HubLayout title="Verification" tabs={tabsOf(`${base}/verification`, [['Overview', ''], ['Status', 'status'], ['Documents', 'documents']])} />}
-  >
-    <Route index element={<Verification />} />
-    <Route path="status" element={<VerificationStatus />} />
-    <Route path="documents" element={<DocumentSubmission />} />
-  </Route>
-)
+export const verificationRoutes = (base: string) =>
+  isLive ? (
+    <Route path={`${base}/verification`} element={<ModulePage title="Verification"><LiveVerificationPage /></ModulePage>} />
+  ) : (
+    <Route
+      path={`${base}/verification`}
+      element={<HubLayout title="Verification" tabs={tabsOf(`${base}/verification`, [['Overview', ''], ['Status', 'status'], ['Documents', 'documents']])} />}
+    >
+      <Route index element={<Verification />} />
+      <Route path="status" element={<VerificationStatus />} />
+      <Route path="documents" element={<DocumentSubmission />} />
+    </Route>
+  )
 
 /** Account settings and security. */
 export const settingsRoutes = (base: string) => (
@@ -697,7 +700,7 @@ export const adminRoutes = (
       path={`${A}/verification`}
       element={
         <ModulePage title="Verification Queue">
-          <AdminVerificationQueue />
+          {isLive ? <LiveVerificationQueuePage /> : <AdminVerificationQueue />}
         </ModulePage>
       }
     />

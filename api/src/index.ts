@@ -22,6 +22,7 @@ import { auth } from './auth'
 import { disputes } from './disputes'
 import { ledger } from './ledger'
 import { notifications } from './notifications'
+import { verification } from './verification'
 import { MAX_FILE_BYTES, projects } from './projects'
 import { ApiError, type AppEnv, type Env } from './lib'
 
@@ -65,7 +66,7 @@ const tooLarge = (c: Context) =>
 const jsonLimit = bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge })
 const fileLimit = bodyLimit({ maxSize: MAX_FILE_BYTES + 1024, onError: tooLarge })
 app.use('/api/*', async (c, next) => {
-  const isUpload = c.req.method === 'PUT' && /\/evidence\/[^/]+\/file$/.test(c.req.path)
+  const isUpload = c.req.method === 'PUT' && /\/(evidence\/[^/]+\/file|verification\/documents\/[^/]+)$/.test(c.req.path)
   return (isUpload ? fileLimit : jsonLimit)(c, next)
 })
 
@@ -80,6 +81,7 @@ app.route('/api', projects)
 app.route('/api', ledger)
 app.route('/api', notifications)
 app.route('/api', disputes)
+app.route('/api', verification)
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404))
 
