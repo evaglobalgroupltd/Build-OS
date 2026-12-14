@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveDisputePage, LiveDisputesPage, LiveDecisionsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDecisionsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -282,13 +282,19 @@ export const suppliersRoutes = (base: string, section = 'suppliers') => (
 )
 
 /** Client view of bids on a project: compare, open one, award the contract. */
-export const bidsRoutes = (base: string) => (
+export const bidsRoutes = (base: string) =>
+  isLive ? (
+    <>
+      <Route path={`${base}/bids`} element={<ModulePage title="Bids"><LiveTendersPage /></ModulePage>} />
+      <Route path={`${base}/bids/:tenderId`} element={<ModulePage title="Tender"><LiveTenderPage /></ModulePage>} />
+    </>
+  ) : (
   <Route path={`${base}/bids`}>
     <Route index element={page('Bid comparison', <BidComparison />)} />
     <Route path="award" element={page('Award contract', <AwardContract />)} />
     <Route path=":bidId" element={page('Bid', <BidDetails />)} />
   </Route>
-)
+  )
 
 /** Identity & business verification (not for admin, who runs the queue instead). */
 export const verificationRoutes = (base: string) =>
@@ -379,6 +385,12 @@ export const contractorRoutes = (
     />
 
     {/* Bids */}
+    {isLive ? (
+      <>
+        <Route path={`${C}/bids`} element={<ModulePage title="Bids"><LiveContractorBidsPage /></ModulePage>} />
+        <Route path={`${C}/bids/:tenderId`} element={<ModulePage title="Tender"><LiveTenderPage /></ModulePage>} />
+      </>
+    ) : (
     <Route
       path={`${C}/bids`}
       element={
@@ -395,6 +407,7 @@ export const contractorRoutes = (
       <Route path="submit" element={<BidSubmission />} />
       <Route path=":bidId" element={<BidDetails />} />
     </Route>
+    )}
 
     {/* Milestones */}
     <Route

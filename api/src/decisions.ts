@@ -20,11 +20,11 @@ decisions.use('/decisions', requireAuth)
 
 export interface Decision {
   id: string
-  kind: 'approve_milestone' | 'verify_milestone' | 'fix_milestone' | 'dispute' | 'verification' | 'verification_queue' | 'payouts'
+  kind: 'review_bids' | 'approve_milestone' | 'verify_milestone' | 'fix_milestone' | 'dispute' | 'verification' | 'verification_queue' | 'payouts'
   title: string
   description: string
   priority: 'high' | 'normal'
-  entityType: 'project' | 'dispute' | 'verification' | 'wallet'
+  entityType: 'project' | 'dispute' | 'verification' | 'wallet' | 'tender'
   entityId: string | null
   createdAt: string
 }
@@ -50,6 +50,18 @@ const milestonesWhere = (c: Ctx, where: string, id: string, status: string) =>
 decisions.get('/decisions', async (c) => {
   const user = c.get('user')
   const items: Decision[] = []
+
+  // Bids waiting for me to compare (as the client who opened the project for bids).
+  const tenders = await all<{ id: string; project_name: string; bids: number; at: string }>(
+    c.env.DB.prepare(
+      `SELECT t.id, p.name AS project_name, t.created_at AS at,
+              (SELECT COUNT(*) FROM bids b WHERE b.tender_id = t.id AND b.status IN ('submitted','shortlisted')) AS bids
+         FROM tenders t JOIN projects p ON p.id = t.project_id WHERE p.owner_id = ? AND t.status = 'open' ORDER BY t.created_at ASC LIMIT 50`,
+    ).bind(user.id),
+  )
+  for (const t of tenders.filter((row) => row.bids > 0)) {
+    items.push({ id: `bids:${t.id}`, kind: 'review_bids', title: `${t.bids} ${t.bids === 1 ? 'bid' : 'bids'} on ${t.project_name}`, description: 'Compare the offers, shortlist, and award the contract.', priority: 'normal', entityType: 'tender', entityId: t.id, createdAt: t.at })
+  }
 
   // Work I have to approve (as the client who owns the project).
   for (const m of await milestonesWhere(c, 'p.owner_id = ?', user.id, 'under_review')) {

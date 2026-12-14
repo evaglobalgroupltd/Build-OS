@@ -1867,7 +1867,7 @@ interface AppNotification {
   type: string
   title: string
   body: string | null
-  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | 'conversation' | null
+  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | 'conversation' | 'tender' | null
   entityId: string | null
   read: boolean
   createdAt: string
@@ -1907,6 +1907,7 @@ export function LiveNotificationsPage() {
     if (item.entityType === 'wallet' || item.entityType === 'payout') return paths.wallet
     if (item.entityType === 'dispute' && item.entityId) return `${paths.base}/disputes/${item.entityId}`
     if (item.entityType === 'verification') return `${paths.base}/verification`
+    if (item.entityType === 'tender' && item.entityId) return `${paths.base}/bids/${item.entityId}`
     if (item.entityType === 'conversation' && item.entityId) return `${paths.base}/messages?c=${encodeURIComponent(item.entityId)}`
     return null
   }
@@ -2755,7 +2756,7 @@ interface DecisionItem {
   title: string
   description: string
   priority: 'high' | 'normal'
-  entityType: 'project' | 'dispute' | 'verification' | 'wallet'
+  entityType: 'project' | 'dispute' | 'verification' | 'wallet' | 'tender'
   entityId: string | null
   createdAt: string
 }
@@ -2768,6 +2769,7 @@ export function LiveDecisionsPage() {
     if (item.entityType === 'project' && item.entityId) return `${paths.projects}/${item.entityId}`
     if (item.entityType === 'dispute' && item.entityId) return `${paths.base}/disputes/${item.entityId}`
     if (item.entityType === 'verification') return `${paths.base}/verification`
+    if (item.entityType === 'tender' && item.entityId) return `${paths.base}/bids/${item.entityId}`
     return paths.wallet
   }
 
@@ -2794,6 +2796,446 @@ export function LiveDecisionsPage() {
           </li>
         ))}
       </ul>
+    </Panel>
+  )
+}
+
+/* =============================================================================
+ * BIDDING
+ * ========================================================================== */
+
+interface Tender {
+  id: string
+  projectId: string
+  projectName: string
+  description: string | null
+  location: string | null
+  stage: string
+  brief: string | null
+  budgetKobo: number | null
+  deadline: string | null
+  status: 'open' | 'awarded' | 'closed'
+  bidCount: number
+  awardedBidId: string | null
+  owner: { id: string; fullName: string }
+  openedAt: string
+  myBid: { id: string; status: string; amountKobo: number } | null
+}
+interface Bid {
+  id: string
+  tenderId: string
+  contractor: { id: string; fullName: string; company: string | null; trustScore: number; verificationStatus: string }
+  amountKobo: number
+  durationDays: number
+  proposal: string
+  status: 'submitted' | 'shortlisted' | 'withdrawn' | 'awarded' | 'rejected'
+  createdAt: string
+  updatedAt: string
+  projectName?: string
+  tenderStatus?: string
+  deadline?: string | null
+}
+
+const BID_STATUS: Record<string, { label: string; tone: 'neutral' | 'amber' | 'teal' | 'brick' }> = {
+  submitted: { label: 'Submitted', tone: 'neutral' },
+  shortlisted: { label: 'Shortlisted', tone: 'amber' },
+  awarded: { label: 'Won', tone: 'teal' },
+  rejected: { label: 'Not selected', tone: 'brick' },
+  withdrawn: { label: 'Withdrawn', tone: 'neutral' },
+}
+const TENDER_STATUS: Record<string, { label: string; tone: 'neutral' | 'amber' | 'teal' | 'brick' }> = {
+  open: { label: 'Open for bids', tone: 'teal' },
+  awarded: { label: 'Awarded', tone: 'neutral' },
+  closed: { label: 'Closed', tone: 'neutral' },
+}
+const deadlineLabel = (deadline: string | null) => (deadline ? `Bids close ${new Date(`${deadline}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}` : 'No deadline')
+
+/** Client: my tenders, and a button to open a project for bids. */
+export function LiveTendersPage() {
+  const paths = usePaths()
+  const [opening, setOpening] = useState(false)
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ tenders: Tender[] }>('/tenders/mine', { params: { limit: 50 } }).then((r) => r.tenders), [])
+  const tenders = data ?? []
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-ink/60">Open a project for bids, compare what contractors offer, and choose the best one.</p>
+        <Button icon={<Plus className="h-4 w-4" />} onClick={() => setOpening(true)}>
+          Open a project for bids
+        </Button>
+      </div>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+      {data && tenders.length === 0 && <EmptyState icon={Landmark} title="No projects open for bids" description="Open a project that has no contractor yet, and verified builders can send you their offers." />}
+
+      {tenders.length > 0 && (
+        <Panel title="Your tenders">
+          <ul className="divide-y divide-line">
+            {tenders.map((tender) => (
+              <li key={tender.id}>
+                <Link to={`${paths.base}/bids/${tender.id}`} className="flex flex-wrap items-center justify-between gap-3 py-3 hover:bg-paper/60">
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-ink">{tender.projectName}</span>
+                    <span className="block truncate text-xs text-ink/50">
+                      {tender.bidCount} {tender.bidCount === 1 ? 'bid' : 'bids'} · {tender.budgetKobo !== null ? formatKobo(tender.budgetKobo) : 'No budget'} · {tender.status === 'open' ? deadlineLabel(tender.deadline) : TENDER_STATUS[tender.status]?.label}
+                    </span>
+                  </span>
+                  <Badge tone={TENDER_STATUS[tender.status]?.tone ?? 'neutral'}>{TENDER_STATUS[tender.status]?.label ?? tender.status}</Badge>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+
+      {opening && <OpenTenderModal onClose={() => setOpening(false)} onDone={reload} />}
+    </div>
+  )
+}
+
+function OpenTenderModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const projects = useLoad(() => apiClient.get<{ projects: Project[] }>('/projects', { params: { limit: 100 } }).then((r) => r.projects), [])
+  const open = (projects.data ?? []).filter((p) => !p.contractorId && !['completed', 'cancelled'].includes(p.status) && (p.relations ?? []).includes('owner'))
+  const [projectId, setProjectId] = useState('')
+  const [brief, setBrief] = useState('')
+  const [deadline, setDeadline] = useState('')
+  const [budget, setBudget] = useState('')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+  const chosen = projectId || open[0]?.id || ''
+  const today = new Date().toISOString().slice(0, 10)
+  const errors = { deadline: !deadline || deadline >= today ? undefined : 'The deadline cannot be in the past.', budget: !budget.trim() || nairaToKobo(budget) > 0 ? undefined : 'Enter an amount, or leave it blank.' }
+
+  return (
+    <Modal title="Open a project for bids" subtitle="Contractors will see the project name, location and your brief. They cannot see your messages or documents." onClose={onClose}>
+      {projects.loading && !projects.data ? (
+        <Loading />
+      ) : open.length === 0 ? (
+        <p className="text-sm text-ink/60">You have no projects waiting for a contractor. Create a project first, or note that a project that already has a contractor cannot be opened for bids.</p>
+      ) : (
+        <form
+          className="space-y-4"
+          noValidate
+          onSubmit={async (event) => {
+            event.preventDefault()
+            setTouched(true)
+            if (errors.deadline || errors.budget) return
+            const ok = await run(
+              () => apiClient.post(`/projects/${chosen}/tender`, { ...(brief.trim() ? { brief: brief.trim() } : {}), ...(deadline ? { deadline } : {}), ...(budget.trim() ? { budgetKobo: nairaToKobo(budget) } : {}) }),
+              'Your project is open for bids',
+            )
+            if (ok) {
+              onDone()
+              onClose()
+            }
+          }}
+        >
+          <SelectField label="Project" value={chosen} onChange={(e) => setProjectId(e.target.value)}>
+            {open.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </SelectField>
+          <TextAreaField label="What do you need built?" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="Describe the work, materials, quality you expect, and anything bidders should know." />
+          <FormField label="Last day for bids" type="date" min={today} value={deadline} onChange={(e) => setDeadline(e.target.value)} error={touched ? errors.deadline : undefined} />
+          <FormField label="Budget for bidders to see (₦, optional)" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} error={touched ? errors.budget : undefined} />
+          <div className="flex justify-end gap-3 pt-2">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
+              Open for bids
+            </Button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  )
+}
+
+/** Contractor: open tenders to bid on, and my own bids. */
+export function LiveContractorBidsPage() {
+  const paths = usePaths()
+  const [search, setSearch] = useState('')
+  const [q, setQ] = useState('')
+  const tenders = useLoad(() => apiClient.get<{ tenders: Tender[] }>('/tenders', { params: { q, limit: 50 } }).then((r) => r.tenders), [q])
+  const mine = useLoad(() => apiClient.get<{ bids: Bid[] }>('/bids/mine', { params: { limit: 50 } }).then((r) => r.bids), [])
+
+  return (
+    <div className="space-y-6">
+      <Panel title="My bids">
+        {mine.error && !mine.data && <LoadError message={mine.error} onRetry={mine.reload} />}
+        {mine.loading && !mine.data && <Loading />}
+        {mine.data && mine.data.length === 0 && <p className="text-sm text-ink/50">You have not bid on anything yet. Open projects are listed below.</p>}
+        {mine.data && mine.data.length > 0 && (
+          <ul className="divide-y divide-line">
+            {mine.data.map((bid) => (
+              <li key={bid.id}>
+                <Link to={`${paths.base}/bids/${bid.tenderId}`} className="flex flex-wrap items-center justify-between gap-3 py-3 hover:bg-paper/60">
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-ink">{bid.projectName}</span>
+                    <span className="block text-xs text-ink/50">
+                      {formatKobo(bid.amountKobo)} · {bid.durationDays} days
+                    </span>
+                  </span>
+                  <Badge tone={BID_STATUS[bid.status]?.tone ?? 'neutral'}>{BID_STATUS[bid.status]?.label ?? bid.status}</Badge>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+
+      <div className="space-y-4">
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            setQ(search.trim())
+          }}
+        >
+          <FormField label="Find projects to bid on" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Project name or location" />
+          <Button type="submit" variant="secondary">
+            Search
+          </Button>
+        </form>
+
+        {tenders.error && !tenders.data && <LoadError message={tenders.error} onRetry={tenders.reload} />}
+        {tenders.loading && !tenders.data && <Loading />}
+        {tenders.data && tenders.data.length === 0 && <EmptyState icon={Landmark} title="No open projects right now" description="New projects open for bids appear here. You will also get a notification." />}
+        {tenders.data && tenders.data.length > 0 && (
+          <Panel title="Open for bids">
+            <ul className="divide-y divide-line">
+              {tenders.data.map((tender) => (
+                <li key={tender.id}>
+                  <Link to={`${paths.base}/bids/${tender.id}`} className="flex flex-wrap items-center justify-between gap-3 py-3 hover:bg-paper/60">
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium text-ink">{tender.projectName}</span>
+                      <span className="block truncate text-xs text-ink/50">
+                        {tender.location ?? 'Location not given'} · {tender.budgetKobo !== null ? formatKobo(tender.budgetKobo) : 'Budget not shown'} · {deadlineLabel(tender.deadline)}
+                      </span>
+                    </span>
+                    {tender.myBid ? <Badge tone={BID_STATUS[tender.myBid.status]?.tone ?? 'neutral'}>You bid {formatKobo(tender.myBid.amountKobo)}</Badge> : <span className="text-xs font-semibold text-teal">Bid now</span>}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** One tender: the client compares and awards; a contractor reads it and bids. */
+export function LiveTenderPage() {
+  const { tenderId = '' } = useParams()
+  const paths = usePaths()
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ tender: Tender; bids?: Bid[]; myBid?: Bid | null; canManage: boolean; canBid?: boolean }>(`/tenders/${tenderId}`), [tenderId])
+  const { busy, run } = useAction()
+  const [awarding, setAwarding] = useState<Bid | null>(null)
+
+  if (error && !data) return <LoadError message={error} onRetry={reload} />
+  if (loading && !data) return <Loading />
+  if (!data) return null
+  const { tender } = data
+  const status = TENDER_STATUS[tender.status]
+
+  return (
+    <div className="space-y-5">
+      <Link to={`${paths.base}/bids`} className="text-sm text-ink/60 hover:text-ink">
+        ← Back to bids
+      </Link>
+
+      <Panel title={tender.projectName}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={status?.tone ?? 'neutral'}>{status?.label ?? tender.status}</Badge>
+          <span className="text-sm text-ink/60">
+            {tender.location ?? 'Location not given'} · {tender.budgetKobo !== null ? `Budget ${formatKobo(tender.budgetKobo)}` : 'Budget not shown'} · {deadlineLabel(tender.deadline)}
+          </span>
+        </div>
+        {tender.description && <p className="mt-3 whitespace-pre-wrap text-sm text-ink/70">{tender.description}</p>}
+        {tender.brief && (
+          <>
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-ink/40">What is needed</p>
+            <p className="mt-1 whitespace-pre-wrap text-sm text-ink">{tender.brief}</p>
+          </>
+        )}
+        {!data.canManage && <p className="mt-3 text-xs text-ink/50">Posted by {tender.owner.fullName}</p>}
+      </Panel>
+
+      {data.canManage ? (
+        <>
+          <Panel title={`${data.bids?.length ?? 0} ${data.bids?.length === 1 ? 'bid' : 'bids'}, lowest first`}>
+            {(data.bids ?? []).length === 0 ? (
+              <p className="text-sm text-ink/50">No bids yet. Contractors will be told when you open a project, and you will be notified of every bid.</p>
+            ) : (
+              <ul className="space-y-4">
+                {(data.bids ?? []).map((bid) => (
+                  <li key={bid.id} className="rounded-xl border border-line p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-ink">
+                          {bid.contractor.fullName}
+                          {bid.contractor.company ? <span className="font-normal text-ink/50"> · {bid.contractor.company}</span> : null}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <Badge tone={BID_STATUS[bid.status]?.tone ?? 'neutral'}>{BID_STATUS[bid.status]?.label ?? bid.status}</Badge>
+                          <Badge tone={bid.contractor.verificationStatus === 'verified' ? 'teal' : 'neutral'}>{bid.contractor.verificationStatus === 'verified' ? 'Verified' : 'Not verified'}</Badge>
+                          <span className="text-xs text-ink/50">Trust score {bid.contractor.trustScore}</span>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-lg font-semibold text-ink">{formatKobo(bid.amountKobo)}</p>
+                        <p className="text-xs text-ink/50">{bid.durationDays} days</p>
+                      </div>
+                    </div>
+                    <p className="mt-3 whitespace-pre-wrap text-sm text-ink/80">{bid.proposal}</p>
+                    {tender.status === 'open' && ['submitted', 'shortlisted'].includes(bid.status) && (
+                      <div className="mt-3 flex flex-wrap justify-end gap-2">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => run(async () => { await apiClient.post(`/bids/${bid.id}/shortlist`, { shortlisted: bid.status !== 'shortlisted' }); reload() })}
+                        >
+                          {bid.status === 'shortlisted' ? 'Remove from shortlist' : 'Shortlist'}
+                        </Button>
+                        <Button size="sm" disabled={busy} onClick={() => setAwarding(bid)}>
+                          Award this bid
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          {tender.status === 'open' && (
+            <div className="flex justify-end">
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm('Close this tender without choosing anyone? Every bidder will be told their bid was not selected.')) return
+                  void run(async () => { await apiClient.post(`/tenders/${tender.id}/close`); reload() }, 'Tender closed')
+                }}
+              >
+                Close without choosing
+              </Button>
+            </div>
+          )}
+          {tender.status === 'awarded' && (
+            <p className="text-sm text-ink/60">
+              The contract was awarded and the winner is now the contractor.{' '}
+              <Link to={`${paths.projects}/${tender.projectId}`} className="font-semibold text-ink underline underline-offset-2">
+                Open the project
+              </Link>
+            </p>
+          )}
+        </>
+      ) : (
+        <BidForm tender={tender} myBid={data.myBid ?? null} canBid={Boolean(data.canBid)} onChanged={reload} />
+      )}
+
+      {awarding && (
+        <Modal title="Award this bid?" subtitle={`${awarding.contractor.fullName} offered ${formatKobo(awarding.amountKobo)} over ${awarding.durationDays} days.`} onClose={() => setAwarding(null)}>
+          <p className="text-sm text-ink/70">
+            They become the contractor on <span className="font-semibold">{tender.projectName}</span>, and every other bidder is told they were not selected. You can plan milestones and fund escrow next.
+          </p>
+          <div className="mt-5 flex justify-end gap-3">
+            <Button variant="ghost" onClick={() => setAwarding(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={async () => {
+                const ok = await run(async () => { await apiClient.post(`/tenders/${tender.id}/award`, { bidId: awarding.id }); reload() }, 'Contract awarded')
+                if (ok) setAwarding(null)
+              }}
+            >
+              Award contract
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+function BidForm({ tender, myBid, canBid, onChanged }: { tender: Tender; myBid: Bid | null; canBid: boolean; onChanged: () => void }) {
+  const [amount, setAmount] = useState(myBid ? String(myBid.amountKobo / 100) : '')
+  const [days, setDays] = useState(myBid ? String(myBid.durationDays) : '')
+  const [proposal, setProposal] = useState(myBid?.proposal ?? '')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+
+  const locked = myBid ? ['shortlisted', 'awarded', 'rejected'].includes(myBid.status) : false
+  const errors = {
+    amount: nairaToKobo(amount) > 0 ? undefined : 'Enter your price in naira.',
+    days: Number.isInteger(Number(days)) && Number(days) >= 1 && Number(days) <= 3650 ? undefined : 'Enter how many days the work will take.',
+    proposal: proposal.trim().length >= 20 ? undefined : 'Explain your approach in at least a couple of sentences.',
+  }
+
+  return (
+    <Panel title={myBid ? 'Your bid' : 'Place your bid'}>
+      {myBid && (
+        <p className="mb-3 flex items-center gap-2 text-sm text-ink/70">
+          <Badge tone={BID_STATUS[myBid.status]?.tone ?? 'neutral'}>{BID_STATUS[myBid.status]?.label ?? myBid.status}</Badge>
+          {myBid.status === 'awarded' && 'Congratulations, you are now the contractor on this project.'}
+          {myBid.status === 'shortlisted' && 'The client is considering you. Your bid can no longer be changed.'}
+          {myBid.status === 'rejected' && 'The client chose another contractor.'}
+        </p>
+      )}
+
+      {!canBid && !myBid && <p className="text-sm text-ink/60">This tender is no longer taking bids.</p>}
+
+      {(canBid || myBid) && !locked && canBid && (
+        <form
+          className="space-y-4"
+          noValidate
+          onSubmit={async (event) => {
+            event.preventDefault()
+            setTouched(true)
+            if (Object.values(errors).some(Boolean)) return
+            await run(async () => { await apiClient.put(`/tenders/${tender.id}/bid`, { amountKobo: nairaToKobo(amount), durationDays: Number(days), proposal: proposal.trim() }); onChanged() }, myBid ? 'Bid updated' : 'Bid sent')
+          }}
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField label="Your price (₦)" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} error={touched ? errors.amount : undefined} />
+            <FormField label="Days to finish" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} error={touched ? errors.days : undefined} />
+          </div>
+          <TextAreaField label="Your approach" value={proposal} onChange={(e) => setProposal(e.target.value)} placeholder="Say how you would do the work, who would supervise it, what materials you would use, and why you are the right builder." error={touched ? errors.proposal : undefined} />
+          <div className="flex flex-wrap justify-end gap-2">
+            {myBid && myBid.status === 'submitted' && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm('Withdraw your bid? You can bid again before the deadline.')) return
+                  void run(async () => { await apiClient.delete(`/tenders/${tender.id}/bid`); onChanged() }, 'Bid withdrawn')
+                }}
+              >
+                Withdraw bid
+              </Button>
+            )}
+            <Button type="submit" disabled={busy}>
+              {myBid ? 'Update bid' : 'Send bid'}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {myBid && locked && (
+        <p className="text-sm text-ink/70">
+          {formatKobo(myBid.amountKobo)} over {myBid.durationDays} days.
+        </p>
+      )}
     </Panel>
   )
 }

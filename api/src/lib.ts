@@ -57,6 +57,8 @@ export interface Env {
   PAYSTACK_SECRET_KEY?: string
   /** Where Paystack sends the customer after paying, for example https://your-site/wallet. Optional. */
   PAYSTACK_CALLBACK_URL?: string
+  /** "true" means a contractor must have a verified account before bidding on a project. */
+  REQUIRE_VERIFIED_TO_BID?: string
   /** "true" means a person must confirm their email address (by the link we send) before withdrawing money. */
   REQUIRE_VERIFIED_EMAIL?: string
   /** "true" means only accounts with verification_status = 'verified' can withdraw. Recommended in production. */
