@@ -12,7 +12,7 @@ import {
 } from '@/app/roleHubs'
 import { projects } from '@/data/mockData'
 import { isLive } from '@/lib/api'
-import { LiveDisputePage, LiveDisputesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveDecisionsPage, LiveDisputePage, LiveDisputesPage, LiveMessagesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import type { Project } from '@/modules/projects/types'
 
 import {
@@ -185,7 +185,7 @@ export const clientHubRoutes = (
     />
 
     {/* ---------------- Decisions & approvals ---------------- */}
-    <Route path="/app/client/decisions" element={<ClientDecisionsPage />} />
+    <Route path="/app/client/decisions" element={isLive ? <ModulePage title="Decisions"><LiveDecisionsPage /></ModulePage> : <ClientDecisionsPage />} />
     <Route
       path="/app/client/decisions/approvals"
       element={
@@ -319,7 +319,10 @@ export const clientHubRoutes = (
     />
 
     {/* ---------------- Updates & messages ---------------- */}
-    <Route path="/app/client/updates" element={<UpdatesPage />} />
+    <Route
+      path="/app/client/updates"
+      element={isLive ? <ModulePage title="Updates" tabs={updatesTabs}><LiveNotificationsPage /></ModulePage> : <UpdatesPage />}
+    />
     <Route
       path="/app/client/updates/notifications"
       element={
@@ -336,6 +339,6 @@ export const clientHubRoutes = (
         </ModulePage>
       }
     />
-    <Route path="/app/client/messages" element={<MessagesPage />} />
+    <Route path="/app/client/messages" element={isLive ? <ModulePage title="Messages"><LiveMessagesPage /></ModulePage> : <MessagesPage />} />
   </>
 )

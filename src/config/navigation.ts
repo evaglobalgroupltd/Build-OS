@@ -381,6 +381,12 @@ export const navByRole: Record<UserRole, NavItem[]> = {
     },
 
     {
+      label: 'Decisions',
+      path: '/app/pm/decisions',
+      icon: 'GitPullRequestArrow',
+    },
+
+    {
       label: 'Messages',
       path: '/app/pm/messages',
       icon: 'MessagesSquare',

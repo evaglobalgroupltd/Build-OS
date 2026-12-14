@@ -1867,7 +1867,7 @@ interface AppNotification {
   type: string
   title: string
   body: string | null
-  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | null
+  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | 'conversation' | null
   entityId: string | null
   read: boolean
   createdAt: string
@@ -1907,6 +1907,7 @@ export function LiveNotificationsPage() {
     if (item.entityType === 'wallet' || item.entityType === 'payout') return paths.wallet
     if (item.entityType === 'dispute' && item.entityId) return `${paths.base}/disputes/${item.entityId}`
     if (item.entityType === 'verification') return `${paths.base}/verification`
+    if (item.entityType === 'conversation' && item.entityId) return `${paths.base}/messages?c=${encodeURIComponent(item.entityId)}`
     return null
   }
 
@@ -2562,5 +2563,237 @@ function ReviewVerificationModal({ userId, onClose, onDone }: { userId: string; 
         </div>
       )}
     </Modal>
+  )
+}
+
+/* =============================================================================
+ * MESSAGES
+ * ========================================================================== */
+
+interface Conversation {
+  id: string
+  projectId: string
+  projectName: string
+  kind: 'team' | 'direct'
+  peer: { id: string; fullName: string; role: string } | null
+  memberCount: number
+  lastMessage: string | null
+  lastAt: string | null
+  unread: number
+}
+interface ChatMessage {
+  id: string
+  senderId: string
+  senderName: string
+  mine: boolean
+  body: string
+  createdAt: string
+}
+
+const conversationTitle = (c: Conversation) => (c.kind === 'team' ? `${c.projectName} (team)` : (c.peer?.fullName ?? 'Private chat'))
+const conversationSubtitle = (c: Conversation) => (c.kind === 'team' ? `Everyone on the project · ${c.memberCount} people` : `${ROLE_LABEL[c.peer?.role ?? ''] ?? 'Team member'} · ${c.projectName}`)
+
+export function LiveMessagesPage() {
+  const [params, setParams] = useSearchParams()
+  const [activeId, setActiveId] = useState<string | null>(params.get('c'))
+  const list = useLoad(() => apiClient.get<{ conversations: Conversation[]; unreadTotal: number }>('/conversations'), [])
+
+  // New messages arrive without a page refresh: check the list every 15 seconds.
+  useEffect(() => {
+    const timer = window.setInterval(() => document.visibilityState === 'visible' && list.reload(), 15_000)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  if (list.error && !list.data) return <LoadError message={list.error} onRetry={list.reload} />
+  if (list.loading && !list.data) return <Loading />
+  const conversations = list.data?.conversations ?? []
+  if (conversations.length === 0) {
+    return <EmptyState icon={ShieldCheck} title="No conversations yet" description="When you are on a project, its team chat and your private chats with the people on it appear here." />
+  }
+  const active = conversations.find((c) => c.id === activeId) ?? null
+  const choose = (id: string | null) => {
+    setActiveId(id)
+    setParams(id ? { c: id } : {}, { replace: true })
+  }
+
+  return (
+    <div className="grid gap-4 md:grid-cols-[300px_1fr]">
+      <aside className={`${active ? 'hidden md:block' : ''} rounded-2xl border border-line bg-white shadow-sm`}>
+        <ul className="divide-y divide-line">
+          {conversations.map((c) => (
+            <li key={c.id}>
+              <button type="button" onClick={() => choose(c.id)} className={`flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-paper/70 ${c.id === activeId ? 'bg-paper' : ''}`}>
+                <span className="min-w-0 flex-1">
+                  <span className={`block truncate text-sm ${c.unread > 0 ? 'font-semibold text-ink' : 'font-medium text-ink/80'}`}>{conversationTitle(c)}</span>
+                  <span className="block truncate text-xs text-ink/50">{c.lastMessage ?? (c.kind === 'team' ? 'No messages yet' : c.projectName)}</span>
+                </span>
+                <span className="flex shrink-0 flex-col items-end gap-1">
+                  {c.lastAt && <span className="text-[10px] text-ink/40">{timeAgo(c.lastAt)}</span>}
+                  {c.unread > 0 && <span className="rounded-full bg-teal px-1.5 text-[10px] font-semibold leading-4 text-white">{c.unread}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </aside>
+
+      <section className={`${active ? '' : 'hidden md:flex'} min-h-[24rem] flex-col rounded-2xl border border-line bg-white shadow-sm`}>
+        {active ? (
+          <ChatThread key={active.id} conversation={active} onBack={() => choose(null)} onRead={list.reload} />
+        ) : (
+          <p className="m-auto px-6 text-sm text-ink/45">Choose a conversation to start.</p>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function ChatThread({ conversation, onBack, onRead }: { conversation: Conversation; onBack: () => void; onRead: () => void }) {
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ messages: ChatMessage[] }>(`/conversations/${conversation.id}/messages`), [conversation.id])
+  const [text, setText] = useState('')
+  const { busy, run } = useAction()
+  const bottom = useRef<HTMLDivElement>(null)
+  const messages = data?.messages ?? []
+
+  // Check for new messages every 8 seconds while the chat is open.
+  useEffect(() => {
+    const timer = window.setInterval(() => document.visibilityState === 'visible' && reload(), 8_000)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id])
+
+  // Show the newest message, and tell the server (and the bell) that everything has been read.
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: 'end' })
+    if (!data) return
+    apiClient
+      .post(`/conversations/${conversation.id}/read`)
+      .then(() => {
+        onRead()
+        window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED))
+      })
+      .catch(() => undefined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages.length, conversation.id])
+
+  const send = async () => {
+    const body = text.trim()
+    if (!body) return
+    const ok = await run(async () => {
+      await apiClient.post(`/conversations/${conversation.id}/messages`, { body })
+      reload()
+    })
+    if (ok) setText('')
+  }
+
+  return (
+    <>
+      <header className="flex items-center gap-3 border-b border-line px-4 py-3">
+        <button type="button" onClick={onBack} className="text-sm text-ink/60 hover:text-ink md:hidden" aria-label="Back to conversations">
+          ←
+        </button>
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold text-ink">{conversationTitle(conversation)}</p>
+          <p className="truncate text-xs text-ink/50">{conversationSubtitle(conversation)}</p>
+        </div>
+      </header>
+
+      <div className="max-h-[28rem] min-h-[14rem] flex-1 space-y-3 overflow-y-auto px-4 py-4">
+        {error && !data && <LoadError message={error} onRetry={reload} />}
+        {loading && !data && !error && <Loading />}
+        {data && messages.length === 0 && <p className="py-8 text-center text-sm text-ink/45">No messages yet. Say hello.</p>}
+        {messages.map((message) => (
+          <div key={message.id} className={`flex ${message.mine ? 'justify-end' : 'justify-start'}`}>
+            <div className={`max-w-[80%] rounded-2xl px-3.5 py-2 ${message.mine ? 'bg-teal text-white' : 'bg-paper text-ink'}`}>
+              {!message.mine && conversation.kind === 'team' && <p className="text-[11px] font-semibold opacity-70">{message.senderName}</p>}
+              <p className="whitespace-pre-wrap break-words text-sm">{message.body}</p>
+              <p className={`mt-1 text-[10px] ${message.mine ? 'text-white/70' : 'text-ink/40'}`}>{timeAgo(message.createdAt)}</p>
+            </div>
+          </div>
+        ))}
+        <div ref={bottom} />
+      </div>
+
+      <form
+        className="flex items-end gap-2 border-t border-line p-3"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void send()
+        }}
+      >
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              void send()
+            }
+          }}
+          rows={1}
+          maxLength={2000}
+          placeholder="Write a message"
+          aria-label="Write a message"
+          className="max-h-32 min-h-[2.5rem] flex-1 resize-none rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+        />
+        <Button type="submit" disabled={busy || !text.trim()}>
+          Send
+        </Button>
+      </form>
+    </>
+  )
+}
+
+/* =============================================================================
+ * DECISIONS: what needs my attention
+ * ========================================================================== */
+
+interface DecisionItem {
+  id: string
+  kind: string
+  title: string
+  description: string
+  priority: 'high' | 'normal'
+  entityType: 'project' | 'dispute' | 'verification' | 'wallet'
+  entityId: string | null
+  createdAt: string
+}
+
+export function LiveDecisionsPage() {
+  const paths = usePaths()
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ decisions: DecisionItem[] }>('/decisions').then((r) => r.decisions), [])
+
+  const linkFor = (item: DecisionItem) => {
+    if (item.entityType === 'project' && item.entityId) return `${paths.projects}/${item.entityId}`
+    if (item.entityType === 'dispute' && item.entityId) return `${paths.base}/disputes/${item.entityId}`
+    if (item.entityType === 'verification') return `${paths.base}/verification`
+    return paths.wallet
+  }
+
+  if (error && !data) return <LoadError message={error} onRetry={reload} />
+  if (loading && !data) return <Loading />
+  const items = data ?? []
+  if (items.length === 0) return <EmptyState icon={CheckCircle2} title="You are all caught up" description="Nothing needs your attention right now. New tasks will appear here." />
+
+  return (
+    <Panel title={`${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} your attention`} action={<Button size="sm" variant="ghost" onClick={reload}>Refresh</Button>}>
+      <ul className="divide-y divide-line">
+        {items.map((item) => (
+          <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="min-w-0">
+              <p className="flex items-center gap-2 text-sm font-medium text-ink">
+                {item.title}
+                {item.priority === 'high' && <Badge tone="amber">Needs action</Badge>}
+              </p>
+              <p className="mt-0.5 text-xs text-ink/55">{item.description}</p>
+            </div>
+            <Link to={linkFor(item)} className="shrink-0 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-paper">
+              Open
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </Panel>
   )
 }

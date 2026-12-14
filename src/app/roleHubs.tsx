@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveDisputePage, LiveDisputesPage, LiveLedgerPage, LiveNotificationsPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveDisputePage, LiveDisputesPage, LiveDecisionsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -144,8 +144,11 @@ import { EvidenceReview } from '@/modules/evidence/pages/EvidenceReview'
 const workspaceRoutes = (base: string) => (
   <>
     {profileRoute(base)}
-    <Route path={`${base}/messages`} element={<MessagesPage />} />
-    <Route path={`${base}/updates`} element={<UpdatesPage />} />
+    <Route path={`${base}/messages`} element={isLive ? <ModulePage title="Messages"><LiveMessagesPage /></ModulePage> : <MessagesPage />} />
+    <Route
+      path={`${base}/updates`}
+      element={isLive ? <ModulePage title="Updates" tabs={updatesTabsFor(base)}><LiveNotificationsPage /></ModulePage> : <UpdatesPage />}
+    />
     <Route
       path={`${base}/updates/notifications`}
       element={
@@ -178,7 +181,9 @@ const profileRoute = (base: string) => (
 )
 
 /** /decisions for actors who respond to requests (contractor, marketplace, professional). */
-const decisionRoute = (base: string) => <Route path={`${base}/decisions`} element={<DecisionsPage />} />
+const decisionRoute = (base: string) => (
+  <Route path={`${base}/decisions`} element={isLive ? <ModulePage title="Decisions"><LiveDecisionsPage /></ModulePage> : <DecisionsPage />} />
+)
 
 /** /payments hub: transactions + payment requests. */
 const paymentsRoutes = (base: string) => {
@@ -673,6 +678,7 @@ export const pmRoutes = (
     {settingsRoutes(PM)}
     {documentsRoutes(PM)}
     {workspaceRoutes(PM)}
+    {decisionRoute(PM)}
   </>
 )
 
