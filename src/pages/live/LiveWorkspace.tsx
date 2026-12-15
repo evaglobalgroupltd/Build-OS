@@ -3239,3 +3239,304 @@ function BidForm({ tender, myBid, canBid, onChanged }: { tender: Tender; myBid: 
     </Panel>
   )
 }
+
+/* =============================================================================
+ * DOCUMENT VAULT
+ * ========================================================================== */
+
+interface VaultDocument {
+  id: string
+  projectId: string
+  projectName: string
+  title: string
+  category: string
+  visibility: 'team' | 'management'
+  version: number
+  fileName: string
+  fileType: string
+  fileSize: number
+  uploadedBy: { id: string; fullName: string }
+  createdAt: string
+  updatedAt: string
+}
+interface DocumentVersion {
+  version: number
+  fileName: string
+  fileType: string
+  fileSize: number
+  note: string | null
+  uploadedBy: string
+  createdAt: string
+}
+
+const DOCUMENT_CATEGORY: Record<string, string> = {
+  land_ownership: 'Land ownership',
+  contracts: 'Contracts',
+  design: 'Designs',
+  approvals: 'Approvals and permits',
+  procurement: 'Procurement',
+  inspection: 'Inspections',
+  reports: 'Reports',
+  payments: 'Payments',
+  insurance: 'Insurance',
+  warranties: 'Warranties',
+  handover: 'Handover',
+  compliance: 'Compliance',
+  other: 'Other',
+}
+const DOC_FILE_TYPES: Record<string, string> = {
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+const DOC_ACCEPT_ATTR = Object.keys(DOC_FILE_TYPES).map((ext) => `.${ext}`).join(',')
+const MAX_VAULT_FILE = 15 * 1024 * 1024
+
+/** The type the server expects, taken from the file name when the browser does not know it. */
+function documentMime(file: File): string | null {
+  const known = Object.values(DOC_FILE_TYPES)
+  if (known.includes(file.type)) return file.type
+  return DOC_FILE_TYPES[file.name.split('.').pop()?.toLowerCase() ?? ''] ?? null
+}
+const fileSizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`)
+
+export function LiveDocumentsPage() {
+  const [projectId, setProjectId] = useState('')
+  const [category, setCategory] = useState('')
+  const [search, setSearch] = useState('')
+  const [q, setQ] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [uploading, setUploading] = useState(false)
+  const [historyOf, setHistoryOf] = useState<VaultDocument | null>(null)
+  const { busy, run } = useAction()
+
+  const projects = useLoad(() => apiClient.get<{ projects: Project[] }>('/projects', { params: { limit: 100 } }).then((r) => r.projects), [])
+  const { data, error, loading, reload } = useLoad(
+    () => apiClient.get<{ documents: VaultDocument[] }>('/documents', { params: { projectId, category, q, limit: 25, offset } }).then((r) => r.documents),
+    [projectId, category, q, offset],
+  )
+  const items = data ?? []
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <form
+          className="flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            setOffset(0)
+            setQ(search.trim())
+          }}
+        >
+          <FormField label="Search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Title or file name" />
+          <SelectField label="Project" value={projectId} onChange={(e) => { setOffset(0); setProjectId(e.target.value) }}>
+            <option value="">All projects</option>
+            {(projects.data ?? []).map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </SelectField>
+          <SelectField label="Type" value={category} onChange={(e) => { setOffset(0); setCategory(e.target.value) }}>
+            <option value="">All types</option>
+            {Object.entries(DOCUMENT_CATEGORY).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </SelectField>
+          <Button type="submit" variant="secondary">Search</Button>
+        </form>
+        <Button icon={<Upload className="h-4 w-4" />} onClick={() => setUploading(true)}>
+          Upload a document
+        </Button>
+      </div>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+      {data && items.length === 0 && <EmptyState icon={FileText} title="No documents here" description="Upload contracts, designs, permits and reports so everyone on the project can find them." />}
+
+      {items.length > 0 && (
+        <Panel title="Documents">
+          <ul className="divide-y divide-line">
+            {items.map((doc) => (
+              <li key={doc.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-ink">{doc.title}</p>
+                  <p className="truncate text-xs text-ink/50">
+                    {doc.projectName} · {doc.fileName} · {fileSizeLabel(doc.fileSize)} · version {doc.version} · {doc.uploadedBy.fullName}, {timeAgo(doc.updatedAt)}
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    <Badge tone="neutral">{DOCUMENT_CATEGORY[doc.category] ?? doc.category}</Badge>
+                    {doc.visibility === 'management' && <Badge tone="amber">Client and manager only</Badge>}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => openPrivateFile(`/documents/${doc.id}/file`)}>
+                    Open
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setHistoryOf(doc)}>
+                    Versions
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm(`Remove "${doc.title}"? It will disappear for everyone on the project.`)) return
+                      void run(async () => { await apiClient.delete(`/documents/${doc.id}`); reload() }, 'Document removed')
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 25))}>
+              Previous
+            </Button>
+            <Button size="sm" variant="ghost" disabled={items.length < 25} onClick={() => setOffset(offset + 25)}>
+              Next
+            </Button>
+          </div>
+        </Panel>
+      )}
+
+      {uploading && <UploadDocumentModal projects={projects.data ?? []} defaultProjectId={projectId} onClose={() => setUploading(false)} onDone={reload} />}
+      {historyOf && <DocumentVersionsModal doc={historyOf} onClose={() => setHistoryOf(null)} onDone={reload} />}
+    </div>
+  )
+}
+
+function UploadDocumentModal({ projects, defaultProjectId, onClose, onDone }: { projects: Project[]; defaultProjectId: string; onClose: () => void; onDone: () => void }) {
+  const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '')
+  const [title, setTitle] = useState('')
+  const [category, setCategory] = useState('other')
+  const [visibility, setVisibility] = useState<'team' | 'management'>('team')
+  const [file, setFile] = useState<File | null>(null)
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+
+  const project = projects.find((p) => p.id === projectId)
+  const canChoose = (project?.relations ?? []).some((r) => ['owner', 'pm', 'admin'].includes(r))
+  const mime = file ? documentMime(file) : null
+  const errors = {
+    project: projectId ? undefined : 'Choose a project.',
+    title: title.trim().length >= 2 ? undefined : 'Give the document a title.',
+    file: !file ? 'Choose a file.' : !mime ? 'Use a PDF, image, Word, Excel or PowerPoint file.' : file.size > MAX_VAULT_FILE ? 'That file is larger than 15 MB.' : undefined,
+  }
+
+  return (
+    <Modal title="Upload a document" subtitle="Everyone on the project can see it unless you limit it to the client and project manager." onClose={onClose}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={async (event) => {
+          event.preventDefault()
+          setTouched(true)
+          if (Object.values(errors).some(Boolean) || !file || !mime) return
+          const ok = await run(
+            () => apiClient.postFile(`/projects/${projectId}/documents`, file, { title: title.trim(), category, ...(canChoose ? { visibility } : {}), fileName: file.name }, mime),
+            'Document uploaded',
+          )
+          if (ok) {
+            onDone()
+            onClose()
+          }
+        }}
+      >
+        <SelectField label="Project" value={projectId} onChange={(e) => setProjectId(e.target.value)} error={touched ? errors.project : undefined}>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </SelectField>
+        <FormField label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Building contract" error={touched ? errors.title : undefined} />
+        <SelectField label="Type" value={category} onChange={(e) => setCategory(e.target.value)}>
+          {Object.entries(DOCUMENT_CATEGORY).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </SelectField>
+        {canChoose && (
+          <SelectField label="Who can see it?" value={visibility} onChange={(e) => setVisibility(e.target.value as 'team' | 'management')}>
+            <option value="team">Everyone on the project</option>
+            <option value="management">Only the client and project manager</option>
+          </SelectField>
+        )}
+        <div>
+          <label className="block text-sm font-medium text-ink">File</label>
+          <input type="file" accept={DOC_ACCEPT_ATTR} className="mt-1.5 block w-full text-sm text-ink/70" onChange={(e) => { setFile(e.target.files?.[0] ?? null); if (!title.trim() && e.target.files?.[0]) setTitle(e.target.files[0].name.replace(/\.[^.]+$/, '')) }} />
+          {touched && errors.file && <p role="alert" className="mt-1 text-xs text-brick">{errors.file}</p>}
+          <p className="mt-1 text-xs text-ink/45">PDF, image, Word, Excel or PowerPoint, up to 15 MB.</p>
+        </div>
+        <div className="flex justify-end gap-3 pt-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" disabled={busy}>{busy ? 'Uploading…' : 'Upload'}</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+function DocumentVersionsModal({ doc, onClose, onDone }: { doc: VaultDocument; onClose: () => void; onDone: () => void }) {
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ versions: DocumentVersion[]; canUpload: boolean }>(`/documents/${doc.id}`), [doc.id])
+  const [note, setNote] = useState('')
+  const [problem, setProblem] = useState<string | null>(null)
+  const { busy, run } = useAction()
+
+  const addVersion = async (file: File | undefined) => {
+    setProblem(null)
+    if (!file) return
+    const mime = documentMime(file)
+    if (!mime) return setProblem('Use a PDF, image, Word, Excel or PowerPoint file.')
+    if (file.size > MAX_VAULT_FILE) return setProblem('That file is larger than 15 MB.')
+    await run(async () => {
+      await apiClient.postFile(`/documents/${doc.id}/versions`, file, { ...(note.trim() ? { note: note.trim() } : {}), fileName: file.name }, mime)
+      setNote('')
+      reload()
+      onDone()
+    }, 'New version uploaded')
+  }
+
+  return (
+    <Modal title={doc.title} subtitle="Every version is kept, so you can always go back." onClose={onClose}>
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && <Loading />}
+      {data && (
+        <div className="space-y-4">
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {data.versions.map((v) => (
+              <li key={v.version} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm text-ink">
+                    Version {v.version} {v.version === doc.version && <span className="text-xs text-teal">(current)</span>}
+                  </p>
+                  <p className="truncate text-xs text-ink/50">
+                    {v.fileName} · {fileSizeLabel(v.fileSize)} · {v.uploadedBy}, {timeAgo(v.createdAt)}
+                    {v.note ? ` · ${v.note}` : ''}
+                  </p>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => openPrivateFile(`/documents/${doc.id}/file?version=${v.version}`)}>
+                  Open
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {data.canUpload && (
+            <div className="space-y-2">
+              <FormField label="What changed? (optional)" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Moved the kitchen wall" />
+              <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-white px-3 py-2 text-sm font-medium text-ink transition hover:bg-paper ${busy ? 'pointer-events-none opacity-50' : ''}`}>
+                <Upload className="h-4 w-4" />
+                Upload a new version
+                <input type="file" accept={DOC_ACCEPT_ATTR} className="sr-only" onChange={(e) => { void addVersion(e.target.files?.[0]); e.target.value = '' }} />
+              </label>
+              {problem && <p role="alert" className="text-sm text-brick">{problem}</p>}
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  )
+}

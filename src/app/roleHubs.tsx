@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDecisionsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDecisionsPage, LiveDocumentsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -207,6 +207,8 @@ const documentsRoutes = (base: string) => {
     { label: 'Vault', to: `${base}/documents`, end: true },
     { label: 'Upload', to: `${base}/documents/upload` },
   ]
+
+  if (isLive) return <Route path={`${base}/documents`} element={<ModulePage title="Documents"><LiveDocumentsPage /></ModulePage>} />
 
   return (
     <Route path={`${base}/documents`} element={<HubLayout title="Documents" tabs={tabs} />}>

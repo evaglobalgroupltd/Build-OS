@@ -193,6 +193,9 @@ export const apiClient = {
   delete: <T>(path: string) => request<T>('DELETE', path),
   /** Uploads a file's bytes to a path such as /evidence/:id/file. */
   putFile: <T>(path: string, file: Blob) => request<T>('PUT', path, { rawBody: file, contentType: file.type || 'application/octet-stream' }),
+  /** Uploads a file as the request body; its details travel as web address parameters. */
+  postFile: <T>(path: string, file: Blob, params?: Record<string, string | undefined>, contentType?: string) =>
+    request<T>('POST', path, { rawBody: file, contentType: contentType ?? (file.type || 'application/octet-stream'), params }),
 }
 
 // Several module services import `{ api }` rather than `{ apiClient }`. Keep both names.

@@ -22,6 +22,7 @@ import { auth } from './auth'
 import { bidding } from './bidding'
 import { decisions } from './decisions'
 import { disputes } from './disputes'
+import { documents } from './documents'
 import { ledger } from './ledger'
 import { messages } from './messages'
 import { notifications } from './notifications'
@@ -69,7 +70,9 @@ const tooLarge = (c: Context) =>
 const jsonLimit = bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge })
 const fileLimit = bodyLimit({ maxSize: MAX_FILE_BYTES + 1024, onError: tooLarge })
 app.use('/api/*', async (c, next) => {
-  const isUpload = c.req.method === 'PUT' && /\/(evidence\/[^/]+\/file|verification\/documents\/[^/]+)$/.test(c.req.path)
+  const isUpload =
+    (c.req.method === 'PUT' && /\/(evidence\/[^/]+\/file|verification\/documents\/[^/]+)$/.test(c.req.path)) ||
+    (c.req.method === 'POST' && /\/(projects\/[^/]+\/documents|documents\/[^/]+\/versions)$/.test(c.req.path))
   return (isUpload ? fileLimit : jsonLimit)(c, next)
 })
 
@@ -88,6 +91,7 @@ app.route('/api', verification)
 app.route('/api', messages)
 app.route('/api', decisions)
 app.route('/api', bidding)
+app.route('/api', documents)
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404))
 

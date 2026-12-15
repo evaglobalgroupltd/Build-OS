@@ -12,7 +12,7 @@ import {
 } from '@/app/roleHubs'
 import { projects } from '@/data/mockData'
 import { isLive } from '@/lib/api'
-import { LiveDecisionsPage, LiveDisputePage, LiveDisputesPage, LiveMessagesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveDecisionsPage, LiveDisputePage, LiveDocumentsPage, LiveDisputesPage, LiveMessagesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import type { Project } from '@/modules/projects/types'
 
 import {
@@ -283,12 +283,16 @@ export const clientHubRoutes = (
     </Route>
 
     {/* ---------------- Documents ---------------- */}
-    <Route path="/app/client/documents" element={<HubLayout title="Documents" tabs={documentTabs} />}>
-      <Route index element={<DocumentVault />} />
-      <Route path="upload" element={<UploadDocument />} />
-      <Route path=":documentId" element={<DocumentDetails />} />
-      <Route path=":documentId/history" element={<DocumentHistory />} />
-    </Route>
+    {isLive ? (
+      <Route path="/app/client/documents" element={<ModulePage title="Documents"><LiveDocumentsPage /></ModulePage>} />
+    ) : (
+      <Route path="/app/client/documents" element={<HubLayout title="Documents" tabs={documentTabs} />}>
+        <Route index element={<DocumentVault />} />
+        <Route path="upload" element={<UploadDocument />} />
+        <Route path=":documentId" element={<DocumentDetails />} />
+        <Route path=":documentId/history" element={<DocumentHistory />} />
+      </Route>
+    )}
 
     {/* ---------------- Milestones & evidence (detail pages) ---------------- */}
     <Route
