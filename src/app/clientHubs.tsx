@@ -12,7 +12,7 @@ import {
 } from '@/app/roleHubs'
 import { projects } from '@/data/mockData'
 import { isLive } from '@/lib/api'
-import { LiveDecisionsPage, LiveDisputePage, LiveDocumentsPage, LiveDisputesPage, LiveMessagesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveDashboardPage, LiveDecisionsPage, LiveDisputePage, LiveDocumentsPage, LiveDisputesPage, LiveMessagesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import type { Project } from '@/modules/projects/types'
 
 import {
@@ -135,7 +135,7 @@ function ProjectTab({ title, children }: { title?: string; children: (ctx: Retur
 export const clientHubRoutes = (
   <>
     {/* ---------------- Overview ---------------- */}
-    <Route path="/app/client" element={<ClientDashboard />} />
+    <Route path="/app/client" element={isLive ? <ModulePage title="Dashboard"><LiveDashboardPage /></ModulePage> : <ClientDashboard />} />
     {contractorsRoutes('/app/client')}
     {professionalsRoutes('/app/client')}
     {suppliersRoutes('/app/client')}

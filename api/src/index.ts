@@ -26,6 +26,7 @@ import { documents } from './documents'
 import { ledger } from './ledger'
 import { messages } from './messages'
 import { notifications } from './notifications'
+import { reports } from './reports'
 import { verification } from './verification'
 import { MAX_FILE_BYTES, projects } from './projects'
 import { ApiError, type AppEnv, type Env } from './lib'
@@ -92,6 +93,7 @@ app.route('/api', messages)
 app.route('/api', decisions)
 app.route('/api', bidding)
 app.route('/api', documents)
+app.route('/api', reports)
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404))
 

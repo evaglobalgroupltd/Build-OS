@@ -42,6 +42,8 @@ import { EmptyState } from '@/components/ui/EmptyState'
 import { Modal } from '@/components/ui/Modal'
 import { FormField, SelectField, TextAreaField } from '@/components/forms/FormField'
 import { NOTIFICATIONS_CHANGED } from '@/components/feedback/NotificationBell'
+import { MetricChart, type MetricChartSpec } from '@/components/charts/MetricChart'
+import { StatCard } from '@/components/ui/StatCard'
 import { roleHomePath } from '@/config/roleUi'
 import { useAuth } from '@/context/AuthContext'
 import { toast } from '@/context/ToastContext'
@@ -3538,5 +3540,162 @@ function DocumentVersionsModal({ doc, onClose, onDone }: { doc: VaultDocument; o
         </div>
       )}
     </Modal>
+  )
+}
+
+/* =============================================================================
+ * DASHBOARD AND REPORTS
+ * ========================================================================== */
+
+interface DashKpi {
+  key: string
+  label: string
+  value: number
+  format: 'kobo' | 'count' | 'percent'
+  hint?: string
+  tone?: 'ink' | 'teal' | 'amber' | 'brick'
+}
+interface DashTable {
+  id: string
+  title: string
+  columns: { key: string; label: string; format?: 'kobo' | 'count' | 'percent' }[]
+  rows: Record<string, string | number | null>[]
+}
+interface DashboardData {
+  role: string
+  title: string
+  kpis: DashKpi[]
+  charts: (MetricChartSpec & { id: string; title: string; subtitle?: string })[]
+  tables: DashTable[]
+}
+
+const cellValue = (format: 'kobo' | 'count' | 'percent' | undefined, value: string | number | null) => {
+  if (value === null || value === undefined) return ''
+  if (format === 'kobo') return formatKobo(Number(value))
+  if (format === 'percent') return `${value}%`
+  return String(value)
+}
+
+export function LiveDashboardPage() {
+  const paths = usePaths()
+  const { role } = useAuth()
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<DashboardData>('/dashboard'), [])
+
+  if (error && !data) return <LoadError message={error} onRetry={reload} />
+  if (loading && !data) return <Loading />
+  if (!data) return null
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-ink">{data.title}</h2>
+        <Button size="sm" variant="ghost" onClick={reload}>
+          Refresh
+        </Button>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {data.kpis.map((k) => (
+          <StatCard
+            key={k.key}
+            label={k.label}
+            value={k.format === 'kobo' ? formatKobo(k.value) : k.format === 'percent' ? `${k.value}%` : k.value.toLocaleString('en-US')}
+            icon={k.format === 'kobo' ? Banknote : k.format === 'percent' ? BadgeCheck : ClipboardCheck}
+            hint={k.hint}
+            tone={k.tone ?? 'ink'}
+          />
+        ))}
+      </div>
+
+      {data.charts.length > 0 && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {data.charts.map((chart) => (
+            <Panel key={chart.id} title={chart.title}>
+              {chart.subtitle && <p className="-mt-1 mb-2 text-xs text-ink/45">{chart.subtitle}</p>}
+              <MetricChart spec={chart} />
+            </Panel>
+          ))}
+        </div>
+      )}
+
+      {data.tables.map((table) => (
+        <Panel key={table.id} title={table.title}>
+          {table.rows.length === 0 ? (
+            <p className="text-sm text-ink/50">Nothing here yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs uppercase tracking-wide text-ink/45">
+                    {table.columns.map((col) => (
+                      <th key={col.key} className={`py-2 pr-4 font-medium ${col.format ? 'text-right' : ''}`}>
+                        {col.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {table.rows.map((row, index) => (
+                    <tr key={String(row.projectId ?? index)}>
+                      {table.columns.map((col, i) => (
+                        <td key={col.key} className={`py-2.5 pr-4 ${col.format ? 'text-right font-mono text-xs text-ink/80' : 'text-ink'}`}>
+                          {i === 0 && row.projectId ? (
+                            <Link to={`${paths.projects}/${row.projectId}`} className="font-medium underline-offset-2 hover:underline">
+                              {cellValue(col.format, row[col.key] ?? null)}
+                            </Link>
+                          ) : col.format === 'percent' ? (
+                            <span className="inline-flex items-center gap-2">
+                              <span className="h-1.5 w-16 overflow-hidden rounded-full bg-ink/10">
+                                <span className="block h-full rounded-full bg-teal" style={{ width: `${Math.min(100, Number(row[col.key] ?? 0))}%` }} />
+                              </span>
+                              {cellValue(col.format, row[col.key] ?? null)}
+                            </span>
+                          ) : (
+                            cellValue(col.format, row[col.key] ?? null)
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      ))}
+
+      {role !== 'admin' && <StatementDownload />}
+    </div>
+  )
+}
+
+/** Wallet statement as a spreadsheet. The file needs the person's login, so it is fetched and then saved. */
+function StatementDownload() {
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const { busy, run } = useAction()
+
+  const download = () =>
+    run(async () => {
+      const blob = await apiClient.get<Blob>('/reports/statement.csv', { params: { from: from || undefined, to: to || undefined }, responseType: 'blob' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'build-os-statement.csv'
+      link.click()
+      URL.revokeObjectURL(url)
+    })
+
+  return (
+    <Panel title="Wallet statement">
+      <p className="text-sm text-ink/60">Download everything that went in and out of your wallet as a spreadsheet, for your records or your accountant.</p>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <FormField label="From (optional)" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+        <FormField label="To (optional)" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        <Button variant="secondary" disabled={busy} onClick={download}>
+          Download CSV
+        </Button>
+      </div>
+    </Panel>
   )
 }

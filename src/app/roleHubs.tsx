@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDecisionsPage, LiveDocumentsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDashboardPage, LiveDecisionsPage, LiveDocumentsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -356,7 +356,7 @@ const C = '/app/contractor'
 
 export const contractorRoutes = (
   <>
-    <Route path={C} element={<ContractorDashboard />} />
+    <Route path={C} element={isLive ? <ModulePage title="Dashboard"><LiveDashboardPage /></ModulePage> : <ContractorDashboard />} />
 
     {/* Live: the projects a client has assigned to you (milestones, evidence, payment) */}
     {isLive && (
@@ -501,7 +501,7 @@ const M = '/app/market'
 
 export const marketRoutes = (
   <>
-    <Route path={M} element={<MarketDashboard />} />
+    <Route path={M} element={isLive ? <ModulePage title="Dashboard"><LiveDashboardPage /></ModulePage> : <MarketDashboard />} />
 
     <Route
       path={`${M}/catalogue`}
@@ -564,7 +564,7 @@ const P = '/app/professional'
 
 export const professionalRoutes = (
   <>
-    <Route path={P} element={<ProfessionalDashboard />} />
+    <Route path={P} element={isLive ? <ModulePage title="Dashboard"><LiveDashboardPage /></ModulePage> : <ProfessionalDashboard />} />
     {isLive && (
       <>
         <Route path={`${P}/work`} element={page('Your projects', <LiveProjectsPage />)} />
@@ -616,7 +616,7 @@ const PM = '/app/pm'
 
 export const pmRoutes = (
   <>
-    <Route path={PM} element={<ProjectManagerDashboard />} />
+    <Route path={PM} element={isLive ? <ModulePage title="Dashboard"><LiveDashboardPage /></ModulePage> : <ProjectManagerDashboard />} />
     {disputesRoutes(PM)}
 
     <Route
@@ -706,7 +706,7 @@ const A = '/app/admin'
 
 export const adminRoutes = (
   <>
-    <Route path={A} element={<AdminDashboard />} />
+    <Route path={A} element={isLive ? <ModulePage title="Dashboard"><LiveDashboardPage /></ModulePage> : <AdminDashboard />} />
 
     {/* People */}
     <Route
