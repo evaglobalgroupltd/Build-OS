@@ -16,25 +16,42 @@ export interface EmailMessage {
   text: string
 }
 
-export async function sendEmail(env: Env, message: EmailMessage): Promise<boolean> {
+export interface EmailResult {
+  ok: boolean
+  /** Resend's HTTP status, when it answered. */
+  status?: number
+  /** What went wrong, in Resend's own words when it gave any. */
+  error?: string
+}
+
+/** Sends one email and reports exactly what happened. The API key is never logged or returned. */
+export async function sendEmailDetailed(env: Env, message: EmailMessage): Promise<EmailResult> {
   if (!env.RESEND_API_KEY || !env.EMAIL_FROM) {
     console.warn('Email not sent: RESEND_API_KEY or EMAIL_FROM is not set.', { subject: message.subject })
-    return false
+    return { ok: false, error: 'RESEND_API_KEY or EMAIL_FROM is not set.' }
   }
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.EMAIL_FROM, to: [message.to], subject: message.subject, text: message.text }),
+      // trim(): a secret saved with a stray newline would otherwise make the request header invalid.
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY.trim()}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: env.EMAIL_FROM.trim(), to: [message.to], subject: message.subject, text: message.text }),
       signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) {
-      console.error('Email provider refused the message', { status: response.status, subject: message.subject })
-      return false
+      const body = (await response.json().catch(() => null)) as { message?: string; error?: string } | null
+      const error = String(body?.message ?? body?.error ?? `Resend answered with status ${response.status}.`).slice(0, 300)
+      console.error('Email provider refused the message', { status: response.status, subject: message.subject, error })
+      return { ok: false, status: response.status, error }
     }
-    return true
+    return { ok: true, status: response.status }
   } catch (error) {
     console.error('Email could not be sent', String(error))
-    return false
+    return { ok: false, error: 'Resend could not be reached.' }
   }
+}
+
+/** Same as above for callers that only care whether it worked. Never throws. */
+export async function sendEmail(env: Env, message: EmailMessage): Promise<boolean> {
+  return (await sendEmailDetailed(env, message)).ok
 }

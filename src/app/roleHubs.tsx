@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDashboardPage, LiveDecisionsPage, LiveDocumentsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDashboardPage, LiveDecisionsPage, LiveSystemPage, LiveDocumentsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -715,7 +715,7 @@ export const adminRoutes = (
     >
       <Route index element={isLive ? <LiveUsersPage /> : <Users />} />
       <Route path="audit-logs" element={isLive ? <LiveAuditPage /> : <AuditLogs />} />
-      <Route path="settings" element={<AdminSettings />} />
+      <Route path="settings" element={isLive ? <LiveSystemPage /> : <AdminSettings />} />
     </Route>
     <Route
       path={`${A}/verification`}

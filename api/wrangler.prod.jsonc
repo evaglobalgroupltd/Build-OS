@@ -1,0 +1,26 @@
+{
+  "name": "build-os-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["17 3 * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "build-os",
+      "database_id": "d04142ac-9929-4342-a5c2-4af64e31411e",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "production",
+    "PLATFORM_FEE_BPS": "250",
+    "PAYMENT_PROVIDER": "mock",
+    "WITHDRAW_REQUIRE_VERIFIED": "true",
+    "WITHDRAW_DAILY_LIMIT_KOBO": "500000000",
+    "ALLOWED_ORIGINS": "https://build-os.evaglobalgroupltd.workers.dev",
+    "APP_URL": "https://build-os.evaglobalgroupltd.workers.dev"
+  }
+}

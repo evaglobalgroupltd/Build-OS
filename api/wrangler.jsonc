@@ -9,7 +9,7 @@
     {
       "binding": "DB",
       "database_name": "build-os",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "d04142ac-9929-4342-a5c2-4af64e31411e",
       "migrations_dir": "migrations"
     }
   ],

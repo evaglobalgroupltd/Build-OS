@@ -3699,3 +3699,82 @@ function StatementDownload() {
     </Panel>
   )
 }
+
+/* =============================================================================
+ * ADMIN: SYSTEM CHECK AND TEST EMAIL
+ * ========================================================================== */
+
+interface SystemCheck {
+  key: string
+  label: string
+  status: 'ok' | 'warn' | 'fail'
+  detail: string
+}
+interface EmailTestResult {
+  ok: boolean
+  status?: number
+  error?: string
+  to: string
+  from: string | null
+  hint: string
+}
+
+export function LiveSystemPage() {
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ ok: boolean; checks: SystemCheck[] }>('/admin/system-check'), [])
+  const [to, setTo] = useState('')
+  const [result, setResult] = useState<EmailTestResult | null>(null)
+  const { busy, run } = useAction()
+
+  const icon = (status: SystemCheck['status']) =>
+    status === 'ok' ? <CheckCircle2 className="h-5 w-5 text-teal" aria-label="OK" /> : status === 'warn' ? <ClipboardCheck className="h-5 w-5 text-amber" aria-label="Warning" /> : <XCircle className="h-5 w-5 text-brick" aria-label="Problem" />
+
+  return (
+    <div className="space-y-5">
+      <Panel title="Is everything set up?" action={<Button size="sm" variant="ghost" onClick={reload}>Check again</Button>}>
+        {error && !data && <LoadError message={error} onRetry={reload} />}
+        {loading && !data && !error && <Loading />}
+        {data && (
+          <>
+            <p className={`mb-3 text-sm font-medium ${data.ok ? 'text-teal' : 'text-brick'}`}>{data.ok ? 'No problems found. Warnings are things worth a look before real users arrive.' : 'Some things need fixing before this is ready for real use.'}</p>
+            <ul className="divide-y divide-line">
+              {data.checks.map((check) => (
+                <li key={check.key} className="flex items-start gap-3 py-3">
+                  <span className="mt-0.5 shrink-0">{icon(check.status)}</span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-ink">{check.label}</span>
+                    <span className="block text-xs text-ink/60">{check.detail}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Panel>
+
+      <Panel title="Send a test email">
+        <p className="text-sm text-ink/60">Sends a real email through your email service and shows exactly what it answered. Leave the address empty to send to yourself.</p>
+        <form
+          className="mt-3 flex flex-wrap items-end gap-3"
+          onSubmit={async (event) => {
+            event.preventDefault()
+            setResult(null)
+            await run(async () => setResult(await apiClient.post<EmailTestResult>('/admin/email-test', to.trim() ? { to: to.trim() } : {})))
+          }}
+        >
+          <FormField label="Send to (optional)" type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="you@example.com" />
+          <Button type="submit" disabled={busy}>
+            {busy ? 'Sending…' : 'Send test email'}
+          </Button>
+        </form>
+        {result && (
+          <div className={`mt-4 rounded-lg px-3 py-3 text-sm ${result.ok ? 'bg-teal/10 text-ink' : 'bg-brick/5 text-ink'}`}>
+            <p className="font-semibold">{result.ok ? `Sent to ${result.to}.` : `Not sent to ${result.to}.`}</p>
+            {result.error && <p className="mt-1 text-xs text-ink/70">Resend said: {result.error}</p>}
+            <p className="mt-1 text-xs text-ink/70">{result.hint}</p>
+            {result.from && <p className="mt-1 text-[11px] text-ink/45">Sender: {result.from}</p>}
+          </div>
+        )}
+      </Panel>
+    </div>
+  )
+}
