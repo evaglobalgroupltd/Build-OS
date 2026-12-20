@@ -141,7 +141,7 @@ async function clientDashboard(c: Ctx, userId: string, months: string[]): Promis
     kpis: [
       { key: 'projects', label: 'Active projects', value: projects, format: 'count' },
       { key: 'escrow', label: 'Held in escrow', value: escrow, format: 'kobo', hint: 'Money set aside for the work', tone: 'teal' },
-      { key: 'released', label: 'Paid to contractors', value: released, format: 'kobo' },
+      { key: 'released', label: 'Paid out', value: released, format: 'kobo', hint: 'To contractors and material suppliers' },
       { key: 'deposited', label: 'Total put into escrow', value: deposited, format: 'kobo', hint: refunded > 0 ? `${(refunded / 100).toLocaleString('en-US')} naira refunded` : undefined },
       { key: 'wallet', label: 'Wallet balance', value: wallet, format: 'kobo' },
       { key: 'awaiting', label: 'Waiting for your approval', value: awaiting, format: 'count', tone: awaiting > 0 ? 'amber' : 'ink' },

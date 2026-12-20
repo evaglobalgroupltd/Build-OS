@@ -1869,7 +1869,7 @@ interface AppNotification {
   type: string
   title: string
   body: string | null
-  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | 'conversation' | 'tender' | null
+  entityType: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | 'conversation' | 'tender' | 'material_request' | null
   entityId: string | null
   read: boolean
   createdAt: string
@@ -1910,6 +1910,7 @@ export function LiveNotificationsPage() {
     if (item.entityType === 'dispute' && item.entityId) return `${paths.base}/disputes/${item.entityId}`
     if (item.entityType === 'verification') return `${paths.base}/verification`
     if (item.entityType === 'tender' && item.entityId) return `${paths.base}/bids/${item.entityId}`
+    if (item.entityType === 'material_request' && item.entityId) return `${paths.base}/procurement/${item.entityId}`
     if (item.entityType === 'conversation' && item.entityId) return `${paths.base}/messages?c=${encodeURIComponent(item.entityId)}`
     return null
   }
@@ -3776,5 +3777,531 @@ export function LiveSystemPage() {
         )}
       </Panel>
     </div>
+  )
+}
+
+/* =============================================================================
+ * PROCUREMENT: material requests, supplier quotes, purchase orders, deliveries
+ * ========================================================================== */
+
+interface ProcItem {
+  description: string
+  quantity: number
+  unit: string
+}
+interface ProcRequest {
+  id: string
+  projectId: string
+  projectName: string
+  title: string
+  items: ProcItem[]
+  neededBy: string | null
+  deliveryAddress: string | null
+  notes: string | null
+  status: 'open' | 'ordered' | 'delivered' | 'verified' | 'cancelled'
+  quoteCount: number
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  order: { number: string | null; supplier: { id: string; fullName: string }; totalKobo: number; orderedAt: string; deliveredAt: string | null; deliveryNote: string | null; verifiedAt: string | null } | null
+  myQuote: { id: string; status: string; totalKobo: number } | null
+}
+interface ProcQuote {
+  id: string
+  supplier: { id: string; fullName: string; company: string | null; trustScore: number; verificationStatus: string }
+  lines: { unitPriceKobo: number; lineTotalKobo: number }[]
+  totalKobo: number
+  deliveryDays: number
+  validUntil: string | null
+  notes: string | null
+  status: 'submitted' | 'shortlisted' | 'accepted' | 'rejected' | 'withdrawn'
+}
+
+const REQUEST_STATUS: Record<string, { label: string; tone: 'neutral' | 'amber' | 'teal' | 'brick' }> = {
+  open: { label: 'Open for quotes', tone: 'amber' },
+  ordered: { label: 'Ordered', tone: 'neutral' },
+  delivered: { label: 'Delivered, to check', tone: 'amber' },
+  verified: { label: 'Paid', tone: 'teal' },
+  cancelled: { label: 'Cancelled', tone: 'brick' },
+}
+const itemsSummary = (items: ProcItem[]) => `${items[0]?.quantity} ${items[0]?.unit} ${items[0]?.description}${items.length > 1 ? ` and ${items.length - 1} more` : ''}`
+
+/** Team: requests on my projects. Supplier: open requests to quote on, and my quotes and orders. */
+export function LiveProcurementPage({ view }: { view?: 'open' | 'mine' }) {
+  const paths = usePaths()
+  const { role } = useAuth()
+  const isSupplier = role === 'market_place'
+  const [scope, setScope] = useState<'open' | 'mine'>(view ?? 'open')
+  const [status, setStatus] = useState('')
+  const [search, setSearch] = useState('')
+  const [q, setQ] = useState('')
+  const [creating, setCreating] = useState(false)
+
+  const { data, error, loading, reload } = useLoad(
+    () =>
+      isSupplier
+        ? apiClient.get<{ requests: ProcRequest[] }>('/marketplace/requests', { params: { scope, q, limit: 50 } }).then((r) => r.requests)
+        : apiClient.get<{ requests: ProcRequest[] }>('/material-requests', { params: { status, limit: 50 } }).then((r) => r.requests),
+    [isSupplier, scope, status, q],
+  )
+  const items = data ?? []
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        {isSupplier ? (
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex gap-2">
+              <Button size="sm" variant={scope === 'open' ? 'secondary' : 'ghost'} onClick={() => setScope('open')}>Open requests</Button>
+              <Button size="sm" variant={scope === 'mine' ? 'secondary' : 'ghost'} onClick={() => setScope('mine')}>My quotes and orders</Button>
+            </div>
+            <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); setQ(search.trim()) }}>
+              <FormField label="Search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Material or place" />
+              <Button type="submit" variant="secondary">Search</Button>
+            </form>
+          </div>
+        ) : (
+          <>
+            <SelectField label="Show" value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="">All requests</option>
+              {Object.entries(REQUEST_STATUS).map(([value, entry]) => (
+                <option key={value} value={value}>{entry.label}</option>
+              ))}
+            </SelectField>
+            <Button icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)}>New material request</Button>
+          </>
+        )}
+      </div>
+
+      {error && !data && <LoadError message={error} onRetry={reload} />}
+      {loading && !data && !error && <Loading />}
+      {data && items.length === 0 && (
+        <EmptyState
+          icon={Landmark}
+          title={isSupplier ? (scope === 'open' ? 'No open requests right now' : 'No quotes or orders yet') : 'No material requests'}
+          description={isSupplier ? 'New requests from project teams appear here, and you will be notified.' : 'Ask suppliers to quote for cement, steel, tiles and anything else a project needs.'}
+        />
+      )}
+
+      {items.length > 0 && (
+        <Panel title={isSupplier ? (scope === 'open' ? 'Open for quotes' : 'Your quotes and orders') : 'Material requests'}>
+          <ul className="divide-y divide-line">
+            {items.map((request) => (
+              <li key={request.id}>
+                <Link to={`${paths.base}/procurement/${request.id}`} className="flex flex-wrap items-center justify-between gap-3 py-3 hover:bg-paper/60">
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-ink">{request.title}</span>
+                    <span className="block truncate text-xs text-ink/50">
+                      {request.projectName} · {itemsSummary(request.items)}
+                      {request.order?.number ? ` · ${request.order.number}` : ` · ${request.quoteCount} ${request.quoteCount === 1 ? 'quote' : 'quotes'}`}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-2">
+                    {request.myQuote && <span className="text-xs text-ink/60">Your quote {formatKobo(request.myQuote.totalKobo)}</span>}
+                    {request.order && <span className="text-xs font-medium text-ink/70">{formatKobo(request.order.totalKobo)}</span>}
+                    <Badge tone={REQUEST_STATUS[request.status]?.tone ?? 'neutral'}>{REQUEST_STATUS[request.status]?.label ?? request.status}</Badge>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+
+      {creating && <NewMaterialRequestModal onClose={() => setCreating(false)} onDone={reload} />}
+    </div>
+  )
+}
+
+function NewMaterialRequestModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const projects = useLoad(() => apiClient.get<{ projects: Project[] }>('/projects', { params: { limit: 100 } }).then((r) => r.projects), [])
+  const usable = (projects.data ?? []).filter((p) => !['completed', 'cancelled'].includes(p.status) && (p.relations ?? []).some((r) => ['owner', 'contractor', 'pm', 'admin'].includes(r)))
+  const [projectId, setProjectId] = useState('')
+  const [title, setTitle] = useState('')
+  const [rows, setRows] = useState<{ description: string; quantity: string; unit: string }[]>([{ description: '', quantity: '', unit: '' }])
+  const [address, setAddress] = useState('')
+  const [neededBy, setNeededBy] = useState('')
+  const [notes, setNotes] = useState('')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+  const chosen = projectId || usable[0]?.id || ''
+  const today = new Date().toISOString().slice(0, 10)
+
+  const setRow = (index: number, patch: Partial<(typeof rows)[number]>) => setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
+  const rowOk = (row: (typeof rows)[number]) => row.description.trim().length >= 2 && Number(row.quantity) > 0 && row.unit.trim().length >= 1
+  const errors = {
+    title: title.trim().length >= 3 ? undefined : 'Give the request a short title.',
+    items: rows.every(rowOk) ? undefined : 'Fill in every item: what it is, how many, and the unit (bags, tonnes, pieces).',
+    address: address.trim().length >= 5 ? undefined : 'Where should it be delivered?',
+    neededBy: !neededBy || neededBy >= today ? undefined : 'The date cannot be in the past.',
+  }
+
+  return (
+    <Modal title="New material request" subtitle="Suppliers will see this and send you prices. You choose who to buy from." onClose={onClose}>
+      {projects.loading && !projects.data ? (
+        <Loading />
+      ) : usable.length === 0 ? (
+        <p className="text-sm text-ink/60">You are not on an active project yet, so there is nothing to order for.</p>
+      ) : (
+        <form
+          className="space-y-4"
+          noValidate
+          onSubmit={async (event) => {
+            event.preventDefault()
+            setTouched(true)
+            if (Object.values(errors).some(Boolean)) return
+            const ok = await run(
+              () =>
+                apiClient.post(`/projects/${chosen}/material-requests`, {
+                  title: title.trim(),
+                  items: rows.map((r) => ({ description: r.description.trim(), quantity: Number(r.quantity), unit: r.unit.trim() })),
+                  deliveryAddress: address.trim(),
+                  ...(neededBy ? { neededBy } : {}),
+                  ...(notes.trim() ? { notes: notes.trim() } : {}),
+                }),
+              'Request sent to suppliers',
+            )
+            if (ok) {
+              onDone()
+              onClose()
+            }
+          }}
+        >
+          <SelectField label="Project" value={chosen} onChange={(e) => setProjectId(e.target.value)}>
+            {usable.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </SelectField>
+          <FormField label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Cement and sand for the slab" error={touched ? errors.title : undefined} />
+
+          <div>
+            <p className="text-sm font-medium text-ink">Items</p>
+            <div className="mt-2 space-y-2">
+              {rows.map((row, index) => (
+                <div key={index} className="grid grid-cols-[1fr_5.5rem_6rem_auto] items-center gap-2">
+                  <input aria-label="Item" className="rounded-lg border border-line px-3 py-2 text-sm" placeholder="Cement 50kg" value={row.description} onChange={(e) => setRow(index, { description: e.target.value })} />
+                  <input aria-label="Quantity" inputMode="decimal" className="rounded-lg border border-line px-3 py-2 text-sm" placeholder="100" value={row.quantity} onChange={(e) => setRow(index, { quantity: e.target.value })} />
+                  <input aria-label="Unit" className="rounded-lg border border-line px-3 py-2 text-sm" placeholder="bags" value={row.unit} onChange={(e) => setRow(index, { unit: e.target.value })} />
+                  <button type="button" aria-label="Remove item" disabled={rows.length === 1} className="text-ink/40 hover:text-ink disabled:opacity-30" onClick={() => setRows(rows.filter((_, i) => i !== index))}>
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button type="button" className="mt-2 text-xs font-semibold text-ink underline underline-offset-2" onClick={() => rows.length < 50 && setRows([...rows, { description: '', quantity: '', unit: '' }])}>
+              Add another item
+            </button>
+            {touched && errors.items && <p role="alert" className="mt-1 text-xs text-brick">{errors.items}</p>}
+          </div>
+
+          <FormField label="Deliver to" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Site address" error={touched ? errors.address : undefined} />
+          <FormField label="Needed by (optional)" type="date" min={today} value={neededBy} onChange={(e) => setNeededBy(e.target.value)} error={touched ? errors.neededBy : undefined} />
+          <TextAreaField label="Notes for suppliers (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Brand, quality, access to the site, delivery times" />
+          <div className="flex justify-end gap-3 pt-2">
+            <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={busy}>Send request</Button>
+          </div>
+        </form>
+      )}
+    </Modal>
+  )
+}
+
+interface RequestDetail {
+  request: ProcRequest
+  quotes?: ProcQuote[]
+  myQuote?: ProcQuote | null
+  permissions: { accept?: boolean; shortlist?: boolean; verify?: boolean; rejectDelivery?: boolean; cancel?: boolean; quote?: boolean; deliver?: boolean }
+}
+
+export function LiveRequestPage() {
+  const { requestId = '' } = useParams()
+  const paths = usePaths()
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<RequestDetail>(`/material-requests/${requestId}`), [requestId])
+  const { busy, run } = useAction()
+  const [accepting, setAccepting] = useState<ProcQuote | null>(null)
+  const [rejecting, setRejecting] = useState(false)
+  const [delivering, setDelivering] = useState(false)
+
+  if (error && !data) return <LoadError message={error} onRetry={reload} />
+  if (loading && !data) return <Loading />
+  if (!data) return null
+  const { request, permissions } = data
+  const status = REQUEST_STATUS[request.status]
+  const order = request.order
+
+  return (
+    <div className="space-y-5">
+      <Link to={`${paths.base}/procurement`} className="text-sm text-ink/60 hover:text-ink">← All requests</Link>
+
+      <Panel title={request.title}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={status?.tone ?? 'neutral'}>{status?.label ?? request.status}</Badge>
+          <span className="text-sm text-ink/60">{request.projectName} · asked by {request.createdBy}</span>
+        </div>
+        <table className="mt-4 w-full text-left text-sm">
+          <thead>
+            <tr className="border-b border-line text-xs uppercase tracking-wide text-ink/45">
+              <th className="py-2 pr-4 font-medium">Item</th>
+              <th className="py-2 text-right font-medium">Quantity</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {request.items.map((item, i) => (
+              <tr key={i}>
+                <td className="py-2 pr-4 text-ink">{item.description}</td>
+                <td className="py-2 text-right font-mono text-xs text-ink/80">{item.quantity.toLocaleString('en-US')} {item.unit}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-3 text-sm text-ink/70">Deliver to: {request.deliveryAddress ?? 'not given'}{request.neededBy ? ` · needed by ${request.neededBy}` : ''}</p>
+        {request.notes && <p className="mt-1 whitespace-pre-wrap text-sm text-ink/70">{request.notes}</p>}
+      </Panel>
+
+      {order && (
+        <Panel title={`Purchase order ${order.number ?? ''}`}>
+          <p className="text-sm text-ink">
+            {order.supplier.fullName} · <span className="font-semibold">{formatKobo(order.totalKobo)}</span>
+          </p>
+          <p className="mt-1 text-xs text-ink/55">
+            Ordered {timeAgo(order.orderedAt)}
+            {order.deliveredAt ? ` · delivered ${timeAgo(order.deliveredAt)}` : ''}
+            {order.verifiedAt ? ` · approved and paid ${timeAgo(order.verifiedAt)}` : ''}
+          </p>
+          {order.deliveryNote && <p className="mt-2 text-sm text-ink/70">Supplier note: {order.deliveryNote}</p>}
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            {permissions.deliver && <Button disabled={busy} onClick={() => setDelivering(true)}>Mark as delivered</Button>}
+            {permissions.rejectDelivery && <Button variant="ghost" disabled={busy} onClick={() => setRejecting(true)}>Send back</Button>}
+            {permissions.verify && (
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm(`Approve this delivery? ${order.supplier.fullName} will be paid ${formatKobo(order.totalKobo)} from the project escrow.`)) return
+                  void run(async () => { await apiClient.post(`/material-requests/${request.id}/verify`); reload() }, 'Delivery approved. The supplier was paid.')
+                }}
+              >
+                Approve delivery and pay
+              </Button>
+            )}
+          </div>
+        </Panel>
+      )}
+
+      {data.quotes && (
+        <Panel title={`${data.quotes.length} ${data.quotes.length === 1 ? 'quote' : 'quotes'}, cheapest first`}>
+          {data.quotes.length === 0 ? (
+            <p className="text-sm text-ink/50">No quotes yet. Suppliers have been able to see this request, and you will be notified of every quote.</p>
+          ) : (
+            <ul className="space-y-4">
+              {data.quotes.map((quote) => (
+                <li key={quote.id} className="rounded-xl border border-line p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-ink">
+                        {quote.supplier.fullName}
+                        {quote.supplier.company ? <span className="font-normal text-ink/50"> · {quote.supplier.company}</span> : null}
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <Badge tone={quote.status === 'accepted' ? 'teal' : quote.status === 'shortlisted' ? 'amber' : quote.status === 'rejected' ? 'brick' : 'neutral'}>{BID_STATUS[quote.status]?.label ?? quote.status}</Badge>
+                        <Badge tone={quote.supplier.verificationStatus === 'verified' ? 'teal' : 'neutral'}>{quote.supplier.verificationStatus === 'verified' ? 'Verified' : 'Not verified'}</Badge>
+                        <span className="text-xs text-ink/50">Trust score {quote.supplier.trustScore}</span>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-lg font-semibold text-ink">{formatKobo(quote.totalKobo)}</p>
+                      <p className="text-xs text-ink/50">
+                        Delivered in {quote.deliveryDays} {quote.deliveryDays === 1 ? 'day' : 'days'}
+                        {quote.validUntil ? ` · valid to ${quote.validUntil}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <ul className="mt-3 space-y-1 text-xs text-ink/65">
+                    {request.items.map((item, i) => (
+                      <li key={i} className="flex justify-between gap-3">
+                        <span>{item.quantity} {item.unit} {item.description} at {formatKobo(quote.lines[i]?.unitPriceKobo ?? 0)} each</span>
+                        <span className="font-mono">{formatKobo(quote.lines[i]?.lineTotalKobo ?? 0)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {quote.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-ink/75">{quote.notes}</p>}
+                  {request.status === 'open' && ['submitted', 'shortlisted'].includes(quote.status) && (
+                    <div className="mt-3 flex flex-wrap justify-end gap-2">
+                      {permissions.shortlist && (
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(async () => { await apiClient.post(`/quotes/${quote.id}/shortlist`, { shortlisted: quote.status !== 'shortlisted' }); reload() })}>
+                          {quote.status === 'shortlisted' ? 'Remove from shortlist' : 'Shortlist'}
+                        </Button>
+                      )}
+                      {permissions.accept && <Button size="sm" disabled={busy} onClick={() => setAccepting(quote)}>Accept and order</Button>}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      )}
+
+      {permissions.quote && <QuoteForm request={request} myQuote={data.myQuote ?? null} onChanged={reload} />}
+      {!permissions.quote && data.myQuote && !order && (
+        <Panel title="Your quote">
+          <p className="text-sm text-ink/70">{formatKobo(data.myQuote.totalKobo)} · {BID_STATUS[data.myQuote.status]?.label ?? data.myQuote.status}</p>
+        </Panel>
+      )}
+
+      {permissions.cancel && (
+        <div className="flex justify-end">
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              if (!window.confirm(request.status === 'open' ? 'Cancel this request? Suppliers who quoted will be told.' : 'Cancel this order? The money set aside is freed and the supplier is told.')) return
+              void run(async () => { await apiClient.post(`/material-requests/${request.id}/cancel`, {}); reload() }, 'Cancelled')
+            }}
+          >
+            {request.status === 'open' ? 'Cancel request' : 'Cancel order'}
+          </Button>
+        </div>
+      )}
+
+      {accepting && (
+        <Modal title="Place this order?" subtitle={`${accepting.supplier.fullName} for ${formatKobo(accepting.totalKobo)}`} onClose={() => setAccepting(null)}>
+          <p className="text-sm text-ink/70">
+            This creates a purchase order and sets <span className="font-semibold">{formatKobo(accepting.totalKobo)}</span> aside in the project escrow, so it cannot be spent on anything else. The supplier is paid only after the delivery is checked and approved. Other suppliers are told they were not selected.
+          </p>
+          <div className="mt-5 flex justify-end gap-3">
+            <Button variant="ghost" onClick={() => setAccepting(null)}>Cancel</Button>
+            <Button
+              disabled={busy}
+              onClick={async () => {
+                const ok = await run(async () => { await apiClient.post(`/material-requests/${request.id}/accept`, { quoteId: accepting.id }); reload() }, 'Order placed')
+                if (ok) setAccepting(null)
+              }}
+            >
+              Place order
+            </Button>
+          </div>
+        </Modal>
+      )}
+      {rejecting && (
+        <ReasonModal
+          title="Send this delivery back"
+          label="What is wrong with it?"
+          confirm="Send back"
+          placeholder="For example: only 80 of the 100 bags arrived."
+          onClose={() => setRejecting(false)}
+          onSubmit={(reason) => run(async () => { await apiClient.post(`/material-requests/${request.id}/reject-delivery`, { reason }); reload() }, 'Sent back to the supplier')}
+        />
+      )}
+      {delivering && <DeliverModal requestId={request.id} onClose={() => setDelivering(false)} onDone={reload} />}
+    </div>
+  )
+}
+
+function DeliverModal({ requestId, onClose, onDone }: { requestId: string; onClose: () => void; onDone: () => void }) {
+  const [note, setNote] = useState('')
+  const { busy, run } = useAction()
+  return (
+    <Modal title="Mark as delivered" subtitle="The project manager will check the delivery, and you are paid when it is approved." onClose={onClose}>
+      <TextAreaField label="Delivery note (optional)" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Who received it, how many, anything the team should know." />
+      <div className="mt-5 flex justify-end gap-3">
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button
+          disabled={busy}
+          onClick={async () => {
+            const ok = await run(async () => { await apiClient.post(`/material-requests/${requestId}/deliver`, note.trim() ? { note: note.trim() } : {}); onDone() }, 'Marked as delivered')
+            if (ok) onClose()
+          }}
+        >
+          Mark as delivered
+        </Button>
+      </div>
+    </Modal>
+  )
+}
+
+function QuoteForm({ request, myQuote, onChanged }: { request: ProcRequest; myQuote: ProcQuote | null; onChanged: () => void }) {
+  const [prices, setPrices] = useState<string[]>(request.items.map((_, i) => (myQuote?.lines[i] ? String(myQuote.lines[i]!.unitPriceKobo / 100) : '')))
+  const [days, setDays] = useState(myQuote ? String(myQuote.deliveryDays) : '')
+  const [validUntil, setValidUntil] = useState(myQuote?.validUntil ?? '')
+  const [notes, setNotes] = useState(myQuote?.notes ?? '')
+  const [touched, setTouched] = useState(false)
+  const { busy, run } = useAction()
+
+  const locked = myQuote ? ['shortlisted', 'accepted', 'rejected'].includes(myQuote.status) : false
+  const lineTotals = request.items.map((item, i) => Math.round(item.quantity * nairaToKobo(prices[i] ?? '')))
+  const total = lineTotals.reduce((sum, v) => sum + v, 0)
+  const errors = {
+    prices: prices.every((p) => nairaToKobo(p) > 0) ? undefined : 'Enter a price for every item.',
+    days: Number.isInteger(Number(days)) && days !== '' && Number(days) >= 0 && Number(days) <= 365 ? undefined : 'Enter how many days delivery takes.',
+  }
+
+  return (
+    <Panel title={myQuote ? 'Your quote' : 'Send your quote'}>
+      {myQuote && (
+        <p className="mb-3 flex items-center gap-2 text-sm text-ink/70">
+          <Badge tone={BID_STATUS[myQuote.status]?.tone ?? 'neutral'}>{BID_STATUS[myQuote.status]?.label ?? myQuote.status}</Badge>
+          {myQuote.status === 'shortlisted' && 'The client is considering you. Your quote can no longer be changed.'}
+        </p>
+      )}
+      {locked ? (
+        <p className="text-sm text-ink/70">{formatKobo(myQuote!.totalKobo)}, delivered in {myQuote!.deliveryDays} days.</p>
+      ) : (
+        <form
+          className="space-y-4"
+          noValidate
+          onSubmit={async (event) => {
+            event.preventDefault()
+            setTouched(true)
+            if (Object.values(errors).some(Boolean)) return
+            await run(
+              async () => {
+                await apiClient.put(`/material-requests/${request.id}/quote`, {
+                  lines: prices.map((p) => ({ unitPriceKobo: nairaToKobo(p) })),
+                  deliveryDays: Number(days),
+                  ...(validUntil ? { validUntil } : {}),
+                  ...(notes.trim() ? { notes: notes.trim() } : {}),
+                })
+                onChanged()
+              },
+              myQuote ? 'Quote updated' : 'Quote sent',
+            )
+          }}
+        >
+          <div className="space-y-2">
+            {request.items.map((item, i) => (
+              <div key={i} className="grid grid-cols-[1fr_8rem_7rem] items-center gap-2 text-sm">
+                <span className="min-w-0 truncate text-ink">{item.quantity} {item.unit} {item.description}</span>
+                <input aria-label={`Price per ${item.unit} for ${item.description}`} inputMode="decimal" className="rounded-lg border border-line px-3 py-2 text-sm" placeholder="₦ each" value={prices[i]} onChange={(e) => setPrices(prices.map((p, j) => (j === i ? e.target.value : p)))} />
+                <span className="text-right font-mono text-xs text-ink/70">{formatKobo(lineTotals[i] ?? 0)}</span>
+              </div>
+            ))}
+          </div>
+          {touched && errors.prices && <p role="alert" className="text-xs text-brick">{errors.prices}</p>}
+          <p className="text-right text-sm font-semibold text-ink">Total {formatKobo(total)}</p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField label="Days to deliver" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} error={touched ? errors.days : undefined} />
+            <FormField label="Quote valid until (optional)" type="date" min={new Date().toISOString().slice(0, 10)} value={validUntil} onChange={(e) => setValidUntil(e.target.value)} />
+          </div>
+          <TextAreaField label="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Brand, payment terms, delivery charges included or not" />
+          <div className="flex flex-wrap justify-end gap-2">
+            {myQuote && myQuote.status === 'submitted' && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm('Withdraw your quote? You can quote again while the request is open.')) return
+                  void run(async () => { await apiClient.delete(`/material-requests/${request.id}/quote`); onChanged() }, 'Quote withdrawn')
+                }}
+              >
+                Withdraw quote
+              </Button>
+            )}
+            <Button type="submit" disabled={busy}>{myQuote ? 'Update quote' : 'Send quote'}</Button>
+          </div>
+        </form>
+      )}
+    </Panel>
   )
 }

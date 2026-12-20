@@ -12,7 +12,7 @@ import {
 } from '@/app/roleHubs'
 import { projects } from '@/data/mockData'
 import { isLive } from '@/lib/api'
-import { LiveDashboardPage, LiveDecisionsPage, LiveDisputePage, LiveDocumentsPage, LiveDisputesPage, LiveMessagesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveDashboardPage, LiveDecisionsPage, LiveProcurementPage, LiveRequestPage, LiveDisputePage, LiveDocumentsPage, LiveDisputesPage, LiveMessagesPage, LiveNotificationsPage, LiveProjectPage, LiveProjectsPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import type { Project } from '@/modules/projects/types'
 
 import {
@@ -224,17 +224,24 @@ export const clientHubRoutes = (
     <Route path="/app/client/vault" element={<Navigate to="/app/client/escrow" replace />} />
 
     {/* ---------------- Procurement ---------------- */}
-    <Route path="/app/client/procurement" element={<HubLayout title="Procurement" tabs={procurementTabs} />}>
-      <Route index element={<MaterialRequests />} />
-      <Route path="overview" element={<ProcurementDashboard />} />
-      <Route path="new" element={<CreateRequest />} />
-      <Route path="quotations" element={<Quotations />} />
-      <Route path="compare" element={<QuoteComparison />} />
-      <Route path="orders" element={<PurchaseOrders />} />
-      <Route path="deliveries" element={<Deliveries />} />
-      <Route path="verify" element={<DeliveryVerification />} />
-      <Route path=":requestId" element={<QuoteComparison />} />
-    </Route>
+    {isLive ? (
+      <>
+        <Route path="/app/client/procurement" element={<ModulePage title="Procurement"><LiveProcurementPage /></ModulePage>} />
+        <Route path="/app/client/procurement/:requestId" element={<ModulePage title="Request"><LiveRequestPage /></ModulePage>} />
+      </>
+    ) : (
+      <Route path="/app/client/procurement" element={<HubLayout title="Procurement" tabs={procurementTabs} />}>
+        <Route index element={<MaterialRequests />} />
+        <Route path="overview" element={<ProcurementDashboard />} />
+        <Route path="new" element={<CreateRequest />} />
+        <Route path="quotations" element={<Quotations />} />
+        <Route path="compare" element={<QuoteComparison />} />
+        <Route path="orders" element={<PurchaseOrders />} />
+        <Route path="deliveries" element={<Deliveries />} />
+        <Route path="verify" element={<DeliveryVerification />} />
+        <Route path=":requestId" element={<QuoteComparison />} />
+      </Route>
+    )}
 
     {/* ---------------- Reports ---------------- */}
     <Route path="/app/client/reports" element={<HubLayout title="Reports" tabs={reportTabs} />}>

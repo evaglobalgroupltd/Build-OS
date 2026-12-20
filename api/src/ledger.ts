@@ -758,7 +758,7 @@ ledger.get('/projects/:id/escrow', requireAuth, async (c) => {
   const query = parse(pageQuery, c.req.query())
   const accountId = await ensureEscrow(c, project.id)
 
-  const [balanceKobo, totals, planned, activity] = await Promise.all([
+  const [balanceKobo, totals, planned, activity, reservedKobo] = await Promise.all([
     balanceOf(c, accountId),
     first<{ funded: number; released: number; refunded: number }>(
       c.env.DB.prepare(
@@ -777,6 +777,7 @@ ledger.get('/projects/:id/escrow', requireAuth, async (c) => {
       ).bind(project.id),
     ),
     activityFor(c, accountId, query.limit, query.offset),
+    reservedForOrders(c, project.id),
   ])
 
   const stillToPay = (planned?.planned ?? 0) - (planned?.approved ?? 0)
@@ -789,7 +790,10 @@ ledger.get('/projects/:id/escrow', requireAuth, async (c) => {
       plannedKobo: planned?.planned ?? 0,
       approvedKobo: planned?.approved ?? 0,
       /** How much more must be added so every unpaid milestone is covered. */
-      shortfallKobo: Math.max(0, stillToPay - balanceKobo),
+      shortfallKobo: Math.max(0, stillToPay + reservedKobo - balanceKobo),
+      /** Promised to suppliers whose purchase orders are accepted but not yet paid. */
+      reservedKobo,
+      availableKobo: balanceKobo - reservedKobo,
     },
     activity: activity.map(activityPayload),
   })
@@ -838,9 +842,9 @@ ledger.post('/projects/:id/escrow/refund', requireAuth, requireRole('admin'), as
 
   const escrowId = await ensureEscrow(c, project.id)
   const walletId = await ensureWallet(c, project.owner_id)
-  const balance = await balanceOf(c, escrowId)
+  const balance = (await balanceOf(c, escrowId)) - (await reservedForOrders(c, project.id))
   if (balance < body.amountKobo) {
-    throw new ApiError(409, 'insufficient_funds', 'The escrow does not hold that much.', { balanceKobo: balance })
+    throw new ApiError(409, 'insufficient_funds', 'The escrow does not hold that much (some of it is set aside for accepted supplier orders).', { balanceKobo: balance })
   }
 
   const entry = entryStatements(c, { kind: 'escrow_refund', key: `escrow-refund:${newId()}`, userId: user.id, projectId: project.id, description: body.reason }, [
@@ -865,6 +869,17 @@ export const feeBps = (env: Env) => {
 export const feeFor = (amountKobo: number, bps: number) => Math.floor((amountKobo * bps) / 10_000)
 
 /**
+ * Money in a project's escrow that is already promised to suppliers: accepted purchase orders that have not been
+ * paid yet. Milestones and refunds can only use what is left over, so a supplier's order is never undermined.
+ */
+export async function reservedForOrders(c: Ctx, projectId: string): Promise<number> {
+  const row = await first<{ v: number }>(
+    c.env.DB.prepare("SELECT COALESCE(SUM(order_total_kobo), 0) AS v FROM material_requests WHERE project_id = ? AND status IN ('ordered','delivered')").bind(projectId),
+  )
+  return row?.v ?? 0
+}
+
+/**
  * Approves a milestone AND pays the contractor in a single transaction:
  * either both happen or neither does. Called by POST /milestones/:id/approve.
  */
@@ -873,10 +888,12 @@ export async function approveAndRelease(c: Ctx, milestone: MilestoneRow, project
 
   const escrowId = await ensureEscrow(c, project.id)
   const contractorWalletId = await ensureWallet(c, project.contractor_id)
-  const escrowBalance = await balanceOf(c, escrowId)
+  const reserved = await reservedForOrders(c, project.id)
+  const escrowBalance = (await balanceOf(c, escrowId)) - reserved
   if (escrowBalance < milestone.amount_kobo) {
     throw new ApiError(409, 'escrow_underfunded', 'The project escrow does not hold enough to pay this milestone. Add funds first.', {
       balanceKobo: escrowBalance,
+      reservedKobo: reserved,
       neededKobo: milestone.amount_kobo,
       shortfallKobo: milestone.amount_kobo - escrowBalance,
     })
@@ -961,7 +978,7 @@ export async function settleDispute(c: Ctx, milestone: MilestoneRow, project: Pr
 
   if (s.outcome !== 'dismiss' && amount > 0) {
     const escrowId = await ensureEscrow(c, project.id)
-    const balance = await balanceOf(c, escrowId)
+    const balance = (await balanceOf(c, escrowId)) - (await reservedForOrders(c, project.id))
     if (balance < amount) {
       throw new ApiError(409, 'escrow_underfunded', 'The project escrow does not hold enough to settle this dispute.', { balanceKobo: balance, neededKobo: amount, shortfallKobo: amount - balance })
     }
@@ -997,6 +1014,46 @@ export async function settleDispute(c: Ctx, milestone: MilestoneRow, project: Pr
     throw conflict('already_resolved', 'This dispute was just settled by someone else. Reload to see the result.')
   }
   return { payKobo: pay, feeKobo: fee, paidKobo: pay - fee, refundKobo: refund }
+}
+
+/**
+ * Pays a supplier for a verified delivery, from the project escrow, in ONE transaction: the order is marked
+ * verified, the supplier's wallet is credited (less the platform fee) and the books stay balanced. The key
+ * `po:<request id>` means an order can only ever be paid once.
+ */
+export async function settleMaterialOrder(c: Ctx, order: { id: string; title: string; supplier_id: string; order_total_kobo: number }, project: ProjectRow) {
+  const actor = c.get('user').id
+  const total = order.order_total_kobo
+  const escrowId = await ensureEscrow(c, project.id)
+  const balance = await balanceOf(c, escrowId)
+  if (balance < total) {
+    throw new ApiError(409, 'escrow_underfunded', 'The project escrow does not hold enough to pay this supplier. Add funds first.', { balanceKobo: balance, neededKobo: total, shortfallKobo: total - balance })
+  }
+  const fee = feeFor(total, feeBps(c.env))
+  const lines: Line[] = [{ accountId: escrowId, amountKobo: -total }]
+  if (total - fee > 0) lines.push({ accountId: await ensureWallet(c, order.supplier_id), amountKobo: total - fee })
+  if (fee > 0) lines.push({ accountId: SYS_FEES, amountKobo: fee })
+
+  const entry = entryStatements(
+    c,
+    { kind: 'milestone_release', key: `po:${order.id}`, userId: actor, projectId: project.id, description: `Materials delivered: ${order.title}` },
+    lines,
+    true, // only if the order really moved to "verified" just above
+  )
+  const stamp = now()
+  let results
+  try {
+    results = await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE material_requests SET status = 'verified', verified_at = ?, updated_at = ? WHERE id = ? AND status = 'delivered'").bind(stamp, stamp, order.id),
+      ...entry.statements,
+      auditStmt(c, actor, 'procurement.pay_supplier', 'project', project.id, { requestId: order.id, totalKobo: total, feeKobo: fee }, true),
+    ])
+  } catch (error) {
+    if (isDuplicateKey(error)) throw conflict('already_paid', 'This order has already been paid.')
+    translateLedgerError(error)
+  }
+  if (results[0]!.meta.changes !== 1) throw conflict('invalid_state', 'This order is not waiting for delivery approval.')
+  return { totalKobo: total, feeKobo: fee, paidKobo: total - fee }
 }
 
 /* ----------------------------------------------------------------- admin */

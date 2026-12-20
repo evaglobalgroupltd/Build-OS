@@ -21,7 +21,7 @@
 
 import type { ReactNode } from 'react'
 import { isLive } from '@/lib/api'
-import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDashboardPage, LiveDecisionsPage, LiveSystemPage, LiveDocumentsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
+import { LiveAuditPage, LiveContractorBidsPage, LiveDisputePage, LiveDisputesPage, LiveDashboardPage, LiveDecisionsPage, LiveProcurementPage, LiveRequestPage, LiveSystemPage, LiveDocumentsPage, LiveLedgerPage, LiveMessagesPage, LiveNotificationsPage, LiveTenderPage, LiveTendersPage, LiveVerificationPage, LiveVerificationQueuePage, LiveProjectPage, LiveProjectsPage, LiveUsersPage, LiveWalletPage } from '@/pages/live/LiveWorkspace'
 import { Route } from 'react-router-dom'
 
 import { CaseLayout, HubLayout, ModulePage, type SectionTab } from '@/components/ui/HubLayout'
@@ -354,9 +354,19 @@ export const monitoringRoutes = (base: string) => (
 
 const C = '/app/contractor'
 
+/** Live procurement pages for a role's area: the list and one request. Nothing in demo mode. */
+const procurementLive = (base: string, view?: 'open' | 'mine') =>
+  isLive ? (
+    <>
+      <Route path={`${base}/procurement`} element={<ModulePage title="Procurement"><LiveProcurementPage view={view} /></ModulePage>} />
+      <Route path={`${base}/procurement/:requestId`} element={<ModulePage title="Request"><LiveRequestPage /></ModulePage>} />
+    </>
+  ) : null
+
 export const contractorRoutes = (
   <>
     <Route path={C} element={isLive ? <ModulePage title="Dashboard"><LiveDashboardPage /></ModulePage> : <ContractorDashboard />} />
+    {procurementLive(C)}
 
     {/* Live: the projects a client has assigned to you (milestones, evidence, payment) */}
     {isLive && (
@@ -511,22 +521,33 @@ export const marketRoutes = (
         </ModulePage>
       }
     />
-    <Route
-      path={`${M}/quotations`}
-      element={
-        <ModulePage title="Quotation Requests">
-          <Quotations />
-        </ModulePage>
-      }
-    />
-    <Route
-      path={`${M}/orders`}
-      element={
-        <ModulePage title="Purchase Orders">
-          <PurchaseOrders />
-        </ModulePage>
-      }
-    />
+    {isLive ? (
+      <>
+        <Route path={`${M}/quotations`} element={<ModulePage title="Quotation Requests"><LiveProcurementPage view="open" /></ModulePage>} />
+        <Route path={`${M}/orders`} element={<ModulePage title="Quotes and Orders"><LiveProcurementPage view="mine" /></ModulePage>} />
+        <Route path={`${M}/procurement`} element={<ModulePage title="Procurement"><LiveProcurementPage view="open" /></ModulePage>} />
+        <Route path={`${M}/procurement/:requestId`} element={<ModulePage title="Request"><LiveRequestPage /></ModulePage>} />
+      </>
+    ) : (
+      <>
+        <Route
+          path={`${M}/quotations`}
+          element={
+            <ModulePage title="Quotation Requests">
+              <Quotations />
+            </ModulePage>
+          }
+        />
+        <Route
+          path={`${M}/orders`}
+          element={
+            <ModulePage title="Purchase Orders">
+              <PurchaseOrders />
+            </ModulePage>
+          }
+        />
+      </>
+    )}
 
     <Route
       path={`${M}/deliveries`}
@@ -694,6 +715,7 @@ export const pmRoutes = (
     {documentsRoutes(PM)}
     {workspaceRoutes(PM)}
     {decisionRoute(PM)}
+    {procurementLive(PM)}
   </>
 )
 
@@ -746,14 +768,18 @@ export const adminRoutes = (
       <Route path="analytics" element={<MarketplaceAnalytics />} />
       <Route path=":marketId" element={<MarketDetails />} />
     </Route>
-    <Route
-      path={`${A}/procurement`}
-      element={
-        <ModulePage title="Procurement Oversight">
-          <ProcurementDashboard />
-        </ModulePage>
-      }
-    />
+    {isLive ? (
+      procurementLive(A)
+    ) : (
+      <Route
+        path={`${A}/procurement`}
+        element={
+          <ModulePage title="Procurement Oversight">
+            <ProcurementDashboard />
+          </ModulePage>
+        }
+      />
+    )}
 
     {/* Money: escrow oversight */}
     <Route

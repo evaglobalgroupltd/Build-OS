@@ -27,7 +27,7 @@ export interface NotificationInput {
   title: string
   body?: string
   /** What it is about, so the app can link to it: "project" opens that project, "wallet" opens the wallet. */
-  entityType?: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | 'conversation' | 'tender'
+  entityType?: 'project' | 'wallet' | 'payout' | 'dispute' | 'verification' | 'conversation' | 'tender' | 'material_request'
   entityId?: string
 }
 

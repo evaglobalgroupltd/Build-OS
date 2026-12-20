@@ -161,6 +161,12 @@ export const navByRole: Record<UserRole, NavItem[]> = {
     },
 
     {
+      label: 'Materials',
+      path: '/app/contractor/procurement',
+      icon: 'PackageSearch',
+    },
+
+    {
       label: 'Active Milestones',
       path: '/app/contractor/milestones',
       icon: 'ListChecks',
@@ -384,6 +390,12 @@ export const navByRole: Record<UserRole, NavItem[]> = {
       label: 'Decisions',
       path: '/app/pm/decisions',
       icon: 'GitPullRequestArrow',
+    },
+
+    {
+      label: 'Materials',
+      path: '/app/pm/procurement',
+      icon: 'PackageSearch',
     },
 
     {
