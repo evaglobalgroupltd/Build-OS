@@ -47,6 +47,8 @@ export interface Env {
   PAYMENT_PROVIDER: string
   /** Shared secret that proves a payment webhook really came from the provider. wrangler secret put PAYMENT_WEBHOOK_SECRET */
   PAYMENT_WEBHOOK_SECRET: string
+  /** "true" writes emails to the Worker log instead of sending them. Test setups only: ignored in production. */
+  EMAIL_LOG_ONLY?: string
   /** Resend API key for sending email. wrangler secret put RESEND_API_KEY */
   RESEND_API_KEY?: string
   /** The sender shown on emails, for example: Build OS <no-reply@yourdomain.com> */

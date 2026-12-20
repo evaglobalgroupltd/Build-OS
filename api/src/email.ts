@@ -22,10 +22,18 @@ export interface EmailResult {
   status?: number
   /** What went wrong, in Resend's own words when it gave any. */
   error?: string
+  /** True when the email was only written to the Worker log, not sent (testing without a working email service). */
+  simulated?: boolean
 }
 
 /** Sends one email and reports exactly what happened. The API key is never logged or returned. */
 export async function sendEmailDetailed(env: Env, message: EmailMessage): Promise<EmailResult> {
+  // Testing aid: write the email (with its links) to the Worker log instead of sending it. Refused in production,
+  // because a log of reset links is something only a private test setup should ever have.
+  if (env.EMAIL_LOG_ONLY === 'true' && env.ENVIRONMENT !== 'production') {
+    console.log('EMAIL NOT SENT (log-only test mode)', JSON.stringify({ to: message.to, subject: message.subject, text: message.text }))
+    return { ok: true, status: 200, simulated: true }
+  }
   if (!env.RESEND_API_KEY || !env.EMAIL_FROM) {
     console.warn('Email not sent: RESEND_API_KEY or EMAIL_FROM is not set.', { subject: message.subject })
     return { ok: false, error: 'RESEND_API_KEY or EMAIL_FROM is not set.' }

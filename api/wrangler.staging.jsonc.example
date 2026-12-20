@@ -1,0 +1,39 @@
+// A SEPARATE test copy of the API for demos and testing. Copy this file to wrangler.staging.jsonc and fill in the two
+// REPLACE-... values. It has its own name, database and file storage, so nothing here can touch the live site's data.
+//
+// !! Everything in "vars" below is deliberately EASY. Do not use this file for real users or real money. !!
+{
+  "name": "build-os-api-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["17 3 * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "build-os-staging",
+      "database_id": "REPLACE-WITH-THE-STAGING-DATABASE-ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "build-os-files-staging" }],
+  "vars": {
+    // "development" is what allows test payments (the "Simulate payment" buttons). Production refuses them.
+    "ENVIRONMENT": "development",
+    "PAYMENT_PROVIDER": "mock",
+    "PLATFORM_FEE_BPS": "250",
+
+    // The strictness switches. "false" = anyone can do it. Flip to "true" to make each one strict.
+    "WITHDRAW_REQUIRE_VERIFIED": "false",
+    "REQUIRE_VERIFIED_EMAIL": "false",
+    "REQUIRE_VERIFIED_TO_BID": "false",
+    "WITHDRAW_DAILY_LIMIT_KOBO": "0",
+
+    // Emails are written to the Worker log instead of being sent, so testing needs no email setup.
+    "EMAIL_LOG_ONLY": "true",
+
+    "APP_URL": "https://REPLACE-WITH-THE-STAGING-WEBSITE-ADDRESS",
+    "ALLOWED_ORIGINS": "https://REPLACE-WITH-THE-STAGING-WEBSITE-ADDRESS"
+  }
+}

@@ -118,6 +118,8 @@ const updateSchema = z
     verificationStatus: z.enum(VERIFICATION),
     trustScore: z.number().int().min(0).max(100),
     role: z.enum(ROLES),
+    /** An admin can confirm someone's email by hand, for example while testing without a working email service. */
+    emailVerified: z.boolean(),
   })
   .partial()
   .refine((value) => Object.keys(value).length > 0, 'Send at least one field to change.')
@@ -143,6 +145,7 @@ admin.patch('/admin/users/:id', async (c) => {
   if (changes.verificationStatus) add('verification_status', changes.verificationStatus)
   if (changes.trustScore !== undefined) add('trust_score', changes.trustScore)
   if (changes.role) add('role', changes.role)
+  if (changes.emailVerified !== undefined) add('email_verified_at', changes.emailVerified ? (target.email_verified_at ?? now()) : null)
   if (sets.length === 0) throw badRequest('Nothing to change.')
 
   // Suspending or changing a role ends every existing session straight away.
@@ -151,7 +154,7 @@ admin.patch('/admin/users/:id', async (c) => {
 
   const statements = [
     c.env.DB.prepare(`UPDATE users SET ${sets.join(', ')}, updated_at = ? WHERE id = ?`).bind(...binds, now(), id),
-    auditStmt(c, actor.id, 'admin.update_user', 'user', id, { before: { status: target.status, role: target.role, verificationStatus: target.verification_status, trustScore: target.trust_score }, changes }),
+    auditStmt(c, actor.id, 'admin.update_user', 'user', id, { before: { status: target.status, role: target.role, verificationStatus: target.verification_status, trustScore: target.trust_score, emailVerified: Boolean(target.email_verified_at) }, changes }),
   ]
   if (endsSessions) {
     statements.push(c.env.DB.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').bind(now(), id))

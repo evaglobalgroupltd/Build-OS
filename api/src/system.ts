@@ -12,7 +12,7 @@ import { z } from 'zod'
 
 import { requireAuth, requireRole } from './auth'
 import { sendEmailDetailed } from './email'
-import { all, auditStmt, fields, jsonBody, newId, parse, type AppEnv, type Ctx } from './lib'
+import { all, auditStmt, fields, jsonBody, mockPaymentsAllowed, newId, parse, type AppEnv, type Ctx, type Env } from './lib'
 
 export const system = new Hono<AppEnv>()
 system.use('/admin/system-check', requireAuth, requireRole('admin'))
@@ -24,6 +24,28 @@ interface Check {
   label: string
   status: Status
   detail: string
+}
+
+/** Something that is switched to "easy" for testing and must be tightened before real users arrive. */
+export interface Leniency {
+  key: string
+  label: string
+  /** The setting to change, and what to change it to. */
+  fix: string
+}
+
+/** Every relaxed setting right now. An empty list means the platform is running strictly. */
+export function lenientSettings(env: Env): Leniency[] {
+  const list: Leniency[] = []
+  const add = (key: string, label: string, fix: string) => list.push({ key, label, fix })
+  if (env.ENVIRONMENT !== 'production') add('environment', `ENVIRONMENT is "${env.ENVIRONMENT}", not "production".`, 'ENVIRONMENT = production')
+  if (mockPaymentsAllowed(env)) add('mock_payments', 'Test payments are on: anyone can add free money to a wallet.', 'PAYMENT_PROVIDER = paystack (and ENVIRONMENT = production)')
+  if (env.WITHDRAW_REQUIRE_VERIFIED !== 'true') add('withdraw_verified', 'People can withdraw money without being verified.', 'WITHDRAW_REQUIRE_VERIFIED = true')
+  if (env.REQUIRE_VERIFIED_EMAIL !== 'true') add('withdraw_email', 'People can withdraw money without confirming their email.', 'REQUIRE_VERIFIED_EMAIL = true')
+  if (env.REQUIRE_VERIFIED_TO_BID !== 'true') add('bid_verified', 'Contractors and suppliers can bid and quote without being verified.', 'REQUIRE_VERIFIED_TO_BID = true')
+  if (!(Number(env.WITHDRAW_DAILY_LIMIT_KOBO) > 0)) add('daily_limit', 'There is no daily withdrawal limit.', 'WITHDRAW_DAILY_LIMIT_KOBO = a limit in kobo, for example 500000000')
+  if (env.EMAIL_LOG_ONLY === 'true') add('email_log_only', 'Emails are written to the log instead of being sent.', 'EMAIL_LOG_ONLY = false (or remove it)')
+  return list
 }
 
 const EXPECTED_TABLES = ['users', 'sessions', 'projects', 'milestones', 'journal_entries', 'notifications', 'disputes', 'verification_documents', 'messages', 'tenders', 'documents', 'password_resets']
@@ -110,10 +132,13 @@ async function runChecks(c: Ctx): Promise<Check[]> {
 
 system.get('/admin/system-check', async (c) => {
   const checks = await runChecks(c)
-  return c.json({ ok: !checks.some((check) => check.status === 'fail'), checks })
+  const lenient = lenientSettings(c.env)
+  const ok = !checks.some((check) => check.status === 'fail')
+  return c.json({ ok, lenient, readyForRealUsers: ok && lenient.length === 0, checks })
 })
 
-function hintFor(result: { ok: boolean; status?: number; error?: string }, from: string) {
+function hintFor(result: { ok: boolean; status?: number; error?: string; simulated?: boolean }, from: string) {
+  if (result.simulated) return 'Email is in log-only test mode, so nothing was sent. The message, with its links, is in the Worker log.'
   if (result.ok) return 'Resend accepted the email. If it does not arrive, check the spam folder.'
   if (!result.status) return result.error?.includes('not set') ? 'Set RESEND_API_KEY and EMAIL_FROM, then try again.' : 'Resend could not be reached. Try again in a moment.'
   if (result.status === 401 || result.status === 403) {

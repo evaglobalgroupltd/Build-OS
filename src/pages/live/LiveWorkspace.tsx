@@ -1686,6 +1686,11 @@ export function LiveUsersPage() {
                         <option key={value} value={value}>{label}</option>
                       ))}
                     </select>
+                    {!person.emailVerified && (
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change(person, { emailVerified: true }, 'Email confirmed')}>
+                        Confirm email
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant={person.status === 'active' ? 'danger' : 'secondary'}
@@ -3721,7 +3726,7 @@ interface EmailTestResult {
 }
 
 export function LiveSystemPage() {
-  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ ok: boolean; checks: SystemCheck[] }>('/admin/system-check'), [])
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ ok: boolean; readyForRealUsers: boolean; lenient: { key: string; label: string; fix: string }[]; checks: SystemCheck[] }>('/admin/system-check'), [])
   const [to, setTo] = useState('')
   const [result, setResult] = useState<EmailTestResult | null>(null)
   const { busy, run } = useAction()
@@ -3731,6 +3736,26 @@ export function LiveSystemPage() {
 
   return (
     <div className="space-y-5">
+      {data && (
+        <Panel title={data.readyForRealUsers ? 'Ready for real users' : `Test settings are on (${data.lenient.length})`}>
+          {data.readyForRealUsers ? (
+            <p className="text-sm text-teal">Every safety setting is strict. This is how the live site should run.</p>
+          ) : (
+            <>
+              <p className="text-sm text-ink/70">These make testing easier, and they must be tightened before real people and real money arrive. Each line says what to change.</p>
+              <ul className="mt-3 space-y-2">
+                {data.lenient.map((item) => (
+                  <li key={item.key} className="rounded-lg bg-amber/10 px-3 py-2 text-sm">
+                    <span className="block text-ink">{item.label}</span>
+                    <span className="mt-0.5 block font-mono text-xs text-ink/60">Tighten: {item.fix}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Panel>
+      )}
+
       <Panel title="Is everything set up?" action={<Button size="sm" variant="ghost" onClick={reload}>Check again</Button>}>
         {error && !data && <LoadError message={error} onRetry={reload} />}
         {loading && !data && !error && <Loading />}
