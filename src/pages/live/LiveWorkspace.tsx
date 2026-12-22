@@ -3726,7 +3726,7 @@ interface EmailTestResult {
 }
 
 export function LiveSystemPage() {
-  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ ok: boolean; readyForRealUsers: boolean; lenient: { key: string; label: string; fix: string }[]; checks: SystemCheck[] }>('/admin/system-check'), [])
+  const { data, error, loading, reload } = useLoad(() => apiClient.get<{ ok: boolean; readyForRealUsers: boolean; lenient: { key: string; label: string; fix: string }[]; demoDataAvailable: boolean; checks: SystemCheck[] }>('/admin/system-check'), [])
   const [to, setTo] = useState('')
   const [result, setResult] = useState<EmailTestResult | null>(null)
   const { busy, run } = useAction()
@@ -3776,6 +3776,8 @@ export function LiveSystemPage() {
           </>
         )}
       </Panel>
+
+      {data?.demoDataAvailable && <DemoDataPanel />}
 
       <Panel title="Send a test email">
         <p className="text-sm text-ink/60">Sends a real email through your email service and shows exactly what it answered. Leave the address empty to send to yourself.</p>
@@ -4326,6 +4328,56 @@ function QuoteForm({ request, myQuote, onChanged }: { request: ProcRequest; myQu
             <Button type="submit" disabled={busy}>{myQuote ? 'Update quote' : 'Send quote'}</Button>
           </div>
         </form>
+      )}
+    </Panel>
+  )
+}
+
+interface DemoDataResult {
+  password: string
+  accounts: { role: string; email: string; fullName: string }[]
+  projects: { id: string; name: string; note: string }[]
+  note: string
+}
+
+/** Test copies only: makes demo accounts and projects so a tester can start straight away. */
+function DemoDataPanel() {
+  const [result, setResult] = useState<DemoDataResult | null>(null)
+  const { busy, run } = useAction()
+  return (
+    <Panel title="Demo accounts and projects (testing only)">
+      <p className="text-sm text-ink/60">Creates a demo client, contractor, project manager and supplier, a project ready to work on, one open for bids, and a material request to quote on. No money is added: use the test payment button to do that. Safe to press again.</p>
+      <div className="mt-3">
+        <Button
+          variant="secondary"
+          disabled={busy}
+          onClick={() => run(async () => setResult(await apiClient.post<DemoDataResult>('/admin/demo-data')), 'Demo data is ready')}
+        >
+          {busy ? 'Creating…' : 'Create demo data'}
+        </Button>
+      </div>
+      {result && (
+        <div className="mt-4 space-y-3 rounded-lg bg-paper px-3 py-3 text-sm">
+          <p className="font-semibold text-ink">Sign in with any of these. They all use the same password.</p>
+          <ul className="space-y-1">
+            {result.accounts.map((account) => (
+              <li key={account.email} className="flex flex-wrap justify-between gap-2">
+                <span className="text-ink">{ROLE_LABEL[account.role] ?? account.role}</span>
+                <span className="font-mono text-xs text-ink/70">{account.email}</span>
+              </li>
+            ))}
+          </ul>
+          <p>
+            Password: <span className="select-all font-mono font-semibold text-ink">{result.password}</span>
+          </p>
+          <ul className="list-disc space-y-1 pl-5 text-xs text-ink/65">
+            {result.projects.map((project) => (
+              <li key={project.id}>
+                <span className="font-medium">{project.name}</span>: {project.note}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </Panel>
   )

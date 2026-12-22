@@ -134,7 +134,7 @@ system.get('/admin/system-check', async (c) => {
   const checks = await runChecks(c)
   const lenient = lenientSettings(c.env)
   const ok = !checks.some((check) => check.status === 'fail')
-  return c.json({ ok, lenient, readyForRealUsers: ok && lenient.length === 0, checks })
+  return c.json({ ok, lenient, readyForRealUsers: ok && lenient.length === 0, demoDataAvailable: c.env.ENVIRONMENT !== 'production', checks })
 })
 
 function hintFor(result: { ok: boolean; status?: number; error?: string; simulated?: boolean }, from: string) {

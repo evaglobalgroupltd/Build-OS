@@ -21,6 +21,7 @@ import { admin } from './admin'
 import { auth } from './auth'
 import { bidding } from './bidding'
 import { decisions } from './decisions'
+import { demo } from './demo'
 import { disputes } from './disputes'
 import { documents } from './documents'
 import { ledger } from './ledger'
@@ -98,6 +99,7 @@ app.route('/api', documents)
 app.route('/api', reports)
 app.route('/api', system)
 app.route('/api', procurement)
+app.route('/api', demo)
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such endpoint.' } }, 404))
 
